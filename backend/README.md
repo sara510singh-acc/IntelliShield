@@ -47,3 +47,23 @@ This backend is built with FastAPI and SQLAlchemy for user authentication and ap
 - Pydantic + settings
 - PostgreSQL driver
 - bcrypt
+
+
+## Proposed risk scoring rules
+
+
+-Risk factor	Risk points
+-Missing device identifier	+40
+-New device	+30
+-Recognized but unverified device	+15
+-Previously verified device	+0
+-Changed IP address	+15
+-Changed user agent	+20
+-Missing user agent	+10
+-Missing IP address	+15
+
+
+We'll retain our existing thresholds:
+
+
+<img width="1062" height="335" alt="image" src="https://github.com/user-attachments/assets/a8abc5cb-6230-4a64-bb30-e85a4aca2689" />
