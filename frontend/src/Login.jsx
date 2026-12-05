@@ -1,3 +1,4 @@
+import { getDeviceId } from './utils/device.js'
 import { useState } from 'react'
 import './App.css'
 
@@ -6,7 +7,7 @@ const initialForm = {
   password: '',
 }
 
-function Login({ onNavigate }) {
+function Login({ onNavigate, onLogin })  {
   const [form, setForm] = useState(initialForm)
   const [error, setError] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
@@ -54,9 +55,7 @@ function Login({ onNavigate }) {
         body: JSON.stringify({
           email: form.email.trim(),
           password: form.password,
-          device_id: `browser-${Date.now()}`,
-          user_agent: navigator.userAgent,
-          ip_address: 'client-side-ip-unknown',
+          device_id: getDeviceId(),
         }),
       })
 
@@ -89,8 +88,7 @@ function Login({ onNavigate }) {
         requiresMfa: data.requires_mfa,
       })
 
-      localStorage.setItem('token', data.access_token)
-      localStorage.setItem('user', JSON.stringify(data.user))
+      onLogin(data)
     } catch {
       setError('Unable to reach IntelliShield. Please check your connection.')
     } finally {
