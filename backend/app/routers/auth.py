@@ -1,3 +1,5 @@
+﻿from ipaddress import ip_address as parse_ip_address
+
 import jwt
 
 from fastapi import (
@@ -28,11 +30,15 @@ from app.security import (
     verify_password,
     verify_access_token,
 )
+from app.services.auth_event_service import (
+    count_recent_failed_attempts,
+    record_auth_event,
+)
 from app.services.device_service import (
     get_user_device,
     record_device,
 )
-from app.services.risk_engine import calculate_login_risk
+from app.services.risk_engine import build_login_context, calculate_login_risk
 
 
 router = APIRouter()
@@ -104,110 +110,76 @@ def login_user(
     db: Session = Depends(get_db),
 ) -> LoginResponse:
 
-    # Step 1: Verify credentials
+    device_id = (user.device_id or request.headers.get("x-device-id") or "").strip() or None
+    user_agent = (request.headers.get("user-agent") or "").strip() or None
+    try:
+        ip_address = str(parse_ip_address(request.client.host)) if request.client else None
+    except ValueError:
+        ip_address = None
 
-    stored_user = db.query(User).filter(
-        User.email == user.email
-    ).first()
-
-    if stored_user is None or not verify_password(
-        user.password,
-        stored_user.password_hash,
-    ):
+    stored_user = db.query(User).filter(User.email == user.email).first()
+    if stored_user is None or not verify_password(user.password, stored_user.password_hash):
+        record_auth_event(
+            db,
+            user_id=stored_user.id if stored_user else None,
+            outcome="failed",
+            context=build_login_context(device_id, user_agent, ip_address).snapshot(),
+            reason_codes=["invalid_credentials"],
+        )
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    # Step 2: Extract login context
-
-    device_id = user.device_id or request.headers.get(
-        "x-device-id"
-    )
-
-    if device_id:
-        device_id = device_id.strip() or None
-
-    if device_id and len(device_id) > 255:
-        raise HTTPException(
-            status_code=422,
-            detail="Invalid device identifier",
+    user_id = stored_user.id
+    if device_id and (len(device_id) > 255 or not device_id.isprintable()):
+        context = build_login_context(device_id, user_agent, ip_address).snapshot()
+        context["device_status"] = "invalid"
+        record_auth_event(
+            db, user_id=user_id, outcome="blocked", context=context,
+            reason_codes=["device_identifier_invalid"],
         )
-
-    user_agent = request.headers.get("user-agent")
-
-    ip_address = (
-        request.client.host if request.client else None
-    )
-
-    # Step 3: Retrieve existing device
-
-    existing_device = None
-
-    if device_id:
-        existing_device = get_user_device(
-            db,
-            stored_user.id,
-            device_id,
-        )
-
-    # Step 4: Calculate contextual risk
-
-    risk = calculate_login_risk(
-        device_id,
-        user_agent,
-        ip_address,
-        existing_device,
-    )
-
-    risk_score = risk["risk_score"]
-    risk_level = risk["risk_level"]
-    requires_mfa = risk["requires_mfa"]
-
-    # Step 5: Enforce authentication policy
-
-    if risk_level == "high":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="High-risk login detected. Access denied.",
-        )
-
-    if requires_mfa:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Additional authentication required.",
-        )
-
-    # Step 6: Record successful device activity
-
-    if device_id:
-        record_device(
-            db,
-            stored_user.id,
-            device_id,
-            user_agent,
-            ip_address,
-        )
-
         db.commit()
+        raise HTTPException(status_code=422, detail="Invalid device identifier")
 
-    # Step 7: Generate JWT access token
-
-    access_token = create_access_token(
-        stored_user.id,
-        stored_user.email,
-        risk_score,
-        risk_level,
+    existing_device = get_user_device(db, user_id, device_id) if device_id else None
+    context = build_login_context(
+        device_id, user_agent, ip_address, existing_device,
+        count_recent_failed_attempts(db, user_id),
+    )
+    risk = calculate_login_risk(context)
+    outcome = {"low": "success", "medium": "mfa_required", "high": "blocked"}[risk.level]
+    record_auth_event(
+        db,
+        user_id=user_id,
+        outcome=outcome,
+        context=context.snapshot(),
+        risk=risk,
+        reason_codes=risk.reason_codes,
     )
 
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "risk_score": risk_score,
-        "risk_level": risk_level,
-        "requires_mfa": requires_mfa,
-        "user": stored_user,
-    }
+    if risk.level != "low":
+        db.commit()
+        detail = (
+            "High-risk login detected. Access denied."
+            if risk.level == "high"
+            else "Additional authentication required."
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    if device_id:
+        record_device(db, user_id, device_id, user_agent, ip_address)
+
+    response = LoginResponse(
+        access_token=create_access_token(user_id, stored_user.email, risk.score, risk.level),
+        risk_score=risk.score,
+        risk_level=risk.level,
+        requires_mfa=False,
+        user=UserResponse.model_validate(stored_user),
+    )
+    db.commit()
+    return response
 
 
 # ==========================================

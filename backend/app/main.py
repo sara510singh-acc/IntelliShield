@@ -1,11 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.database import Base, engine
-from app.models.user import User
 from app.routers import auth
-
-Base.metadata.create_all(bind=engine)
 
 
 app = FastAPI(
@@ -26,6 +24,20 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix="/auth")
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(
+    _request: Request, exc: RequestValidationError,
+) -> JSONResponse:
+    # Validation input may include the entire request body, including credentials.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": [
+            {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+            for error in exc.errors()
+        ]},
+    )
 
 
 @app.get("/")
