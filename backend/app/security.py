@@ -1,9 +1,11 @@
-from datetime import datetime, timedelta, timezone
+﻿from datetime import datetime, timedelta, timezone
 
 import jwt
 import bcrypt
 
 from app.config import settings
+
+BCRYPT_MAX_PASSWORD_BYTES = 72
 
 
 def hash_password(password: str) -> str:
@@ -12,44 +14,13 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
-
-
-def assess_login_risk(
-    device_id: str | None,
-    user_agent: str | None,
-    ip_address: str | None,
-) -> tuple[int, str, bool]:
-    risk_score = 0
-
-    if not device_id:
-        risk_score += 25
-    if not user_agent:
-        risk_score += 10
-    if not ip_address:
-        risk_score += 15
-
-    if ip_address:
-        normalized_ip = ip_address.strip()
-        if normalized_ip.startswith(("10.", "192.168.", "127.", "::1")):
-            risk_score -= 15
-        else:
-            risk_score += 20
-
-    if risk_score < 0:
-        risk_score = 0
-
-    if risk_score >= 70:
-        risk_level = "high"
-        requires_mfa = True
-    elif risk_score >= 35:
-        risk_level = "medium"
-        requires_mfa = True
-    else:
-        risk_level = "low"
-        requires_mfa = False
-
-    return risk_score, risk_level, requires_mfa
+    try:
+        encoded = password.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(encoded) <= BCRYPT_MAX_PASSWORD_BYTES and bcrypt.checkpw(
+        encoded, hashed_password.encode("utf-8"),
+    )
 
 
 def create_access_token(
@@ -71,13 +42,13 @@ def create_access_token(
 
     return jwt.encode(
         payload,
-        settings.secret_key,
+        settings.secret_key.get_secret_value(),
         algorithm="HS256",
     )
 
 def verify_access_token(token: str) -> dict:
     return jwt.decode(
         token,
-        settings.secret_key,
+        settings.secret_key.get_secret_value(),
         algorithms=["HS256"],
     )

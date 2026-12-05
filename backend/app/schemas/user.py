@@ -1,10 +1,23 @@
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.security import BCRYPT_MAX_PASSWORD_BYTES
 
 
 class UserCreate(BaseModel):
     full_name: str
     email: EmailStr
-    password: str
+    password: str = Field(min_length=8, max_length=BCRYPT_MAX_PASSWORD_BYTES)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_size(cls, password: str) -> str:
+        try:
+            size = len(password.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise ValueError("Password must contain valid Unicode") from None
+        if size > BCRYPT_MAX_PASSWORD_BYTES:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return password
 
 
 class UserRegister(UserCreate):
