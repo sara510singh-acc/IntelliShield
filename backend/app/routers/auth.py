@@ -17,7 +17,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.behavior import BehavioralProfile
 from app.models.user import User
+from app.schemas.behavior import BehavioralEnrollment, EnrollmentStatus
 from app.schemas.user import (
     LoginResponse,
     UserCreate,
@@ -34,6 +36,7 @@ from app.services.auth_event_service import (
     count_recent_failed_attempts,
     record_auth_event,
 )
+from app.services.behavior_service import assess_behavior, create_profile, enrollment_status
 from app.services.device_service import (
     get_user_device,
     record_device,
@@ -149,12 +152,17 @@ def login_user(
         count_recent_failed_attempts(db, user_id),
     )
     risk = calculate_login_risk(context)
+    behavior = assess_behavior(user.keystroke_features, db.get(BehavioralProfile, user_id))
+    audit_context = context.snapshot()
+    audit_context["behavior"] = behavior.model_dump()
+    if user.keystroke_features is not None:
+        audit_context["behavior"]["features"] = user.keystroke_features.model_dump()
     outcome = {"low": "success", "medium": "mfa_required", "high": "blocked"}[risk.level]
     record_auth_event(
         db,
         user_id=user_id,
         outcome=outcome,
-        context=context.snapshot(),
+        context=audit_context,
         risk=risk,
         reason_codes=risk.reason_codes,
     )
@@ -177,6 +185,7 @@ def login_user(
         risk_level=risk.level,
         requires_mfa=False,
         user=UserResponse.model_validate(stored_user),
+        behavior=behavior,
     )
     db.commit()
     return response
@@ -225,3 +234,34 @@ def get_current_user(
         )
 
     return user
+
+
+@router.get("/behavior/enrollment", response_model=EnrollmentStatus)
+def get_behavioral_enrollment(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EnrollmentStatus:
+    return enrollment_status(db.get(BehavioralProfile, user.id))
+
+
+@router.post(
+    "/behavior/enrollment",
+    response_model=EnrollmentStatus,
+    status_code=status.HTTP_201_CREATED,
+)
+def enroll_behavior(
+    enrollment: BehavioralEnrollment,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EnrollmentStatus:
+    user_id = user.id
+    try:
+        profile = create_profile(db, user_id, enrollment.samples)
+        result = enrollment_status(profile)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if db.get(BehavioralProfile, user_id) is not None:
+            raise HTTPException(status_code=409, detail="A provisional profile already exists") from None
+        raise
+    return result

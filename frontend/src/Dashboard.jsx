@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import BehavioralEnrollment from './BehavioralEnrollment.jsx'
 import './App.css'
 
 function Dashboard({ token, riskInfo, onLogout }) {
@@ -89,6 +90,12 @@ function Dashboard({ token, riskInfo, onLogout }) {
               ? riskInfo.requiresMfa ? 'Yes' : 'No'
               : 'Unavailable'}
           </p>
+
+          <p>
+            Typing anomaly score: {riskInfo?.behavior?.score ?? 'Unavailable'}
+            {riskInfo?.behavior?.status === 'scored' && ' / 100 (provisional comparison)'}
+          </p>
+          <BehavioralEnrollment token={token} onLogout={onLogout} />
         </>
       )}
     </main>

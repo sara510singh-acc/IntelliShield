@@ -19,6 +19,7 @@ with patch.dict(os.environ, {"DATABASE_URL": DATABASE_URL, "SECRET_KEY": TEST_KE
     from app.database import Base, get_db
     from app.main import app
     from app.models.auth_event import AuthEvent
+    from app.models.behavior import BehavioralProfile, BehavioralSample
     from app.models.device import UserDevice
     from app.security import create_access_token, verify_access_token
     from app.services.auth_event_service import count_recent_failed_attempts
@@ -29,6 +30,11 @@ ACCOUNT = {
     "full_name": "Test User",
     "email": "member@example.com",
     "password": "test-password",
+}
+ENROLLMENT_URL = "/auth/behavior/enrollment"
+TIMING = {
+    "dwell_mean_ms": 80, "dwell_std_ms": 15, "flight_mean_ms": 40,
+    "flight_std_ms": 20, "duration_ms": 1000, "keystroke_count": 12,
 }
 
 
@@ -66,6 +72,59 @@ class AuthenticationTests(unittest.TestCase):
             db.add(AuthEvent(outcome="success", context={}, reason_codes=[], risk_level="unknown"))
             with self.assertRaises(IntegrityError):
                 db.commit()
+
+    def test_behavioral_enrollment_is_validated_and_account_scoped(self):
+        self.register()
+        self.assertEqual(self.client.get(ENROLLMENT_URL).status_code, 401)
+        self.assertEqual(self.client.post(ENROLLMENT_URL, json={"samples": [TIMING] * 5}).status_code, 401)
+        credentials = self.login().json()
+        headers = {"Authorization": f"Bearer {credentials['access_token']}"}
+        self.assertEqual(self.client.get(ENROLLMENT_URL, headers=headers).json()["status"], "not_enrolled")
+        for samples in ([TIMING] * 4, [TIMING] * 11, [TIMING | {"raw_key": "Secret"}] * 5,
+                        [TIMING | {"duration_ms": -1}] * 5,
+                        [TIMING | {"keystroke_count": "12"}] * 5):
+            response = self.client.post(ENROLLMENT_URL, json={"samples": samples}, headers=headers)
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("Secret", response.text)
+        unprofiled = self.login(keystroke_features=TIMING).json()["behavior"]
+        self.assertEqual(unprofiled["reason_code"], "profile_unavailable")
+        self.assertIsNone(unprofiled["score"])
+
+    def test_behavioral_profile_scoring_and_enrollment_is_immutable(self):
+        user_id = self.register()
+        credentials = self.login().json()
+        headers = {"Authorization": f"Bearer {credentials['access_token']}"}
+        enrollment = [TIMING | {"dwell_mean_ms": 80 + offset} for offset in (-2, -1, 0, 1, 2)]
+        result = self.client.post(ENROLLMENT_URL, json={"samples": enrollment}, headers=headers)
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json(), {"status": "provisional", "sample_count": 5})
+        self.assertEqual(self.client.get(ENROLLMENT_URL, headers=headers).json(), result.json())
+        duplicate = self.client.post(ENROLLMENT_URL, json={"samples": enrollment}, headers=headers)
+        self.assertEqual(duplicate.status_code, 409)
+
+        normal = self.login(keystroke_features=TIMING).json()
+        self.assertEqual(normal["behavior"]["score"], 0)
+        anomalous = TIMING | {"dwell_mean_ms": 600, "duration_ms": 9000}
+        response = self.login(keystroke_features=anomalous)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["risk_score"], normal["risk_score"])
+        self.assertEqual(response.json()["behavior"]["score"], 100)
+        self.assertEqual(response.json()["behavior"]["feature_deviations"]["dwell_mean_ms"], 34.67)
+        audit = self.events()[-1]
+        self.assertEqual(audit.risk_score, normal["risk_score"])
+        self.assertEqual(audit.context["behavior"]["score"], 100)
+        self.assertEqual(audit.context["behavior"]["features"], anomalous)
+        missing = self.login().json()["behavior"]
+        self.assertIsNone(missing["score"])
+        self.assertEqual(missing["reason_code"], "sample_missing")
+
+        self.assertEqual(self.login(password="wrong", keystroke_features=TIMING).status_code, 401)
+        self.assertNotIn("behavior", self.events()[-1].context)
+        with Session(self.engine) as db:
+            profile = db.get(BehavioralProfile, user_id)
+            self.assertEqual(profile.feature_means["dwell_mean_ms"], 80)
+            self.assertAlmostEqual(profile.feature_stds["dwell_mean_ms"], 1.58113883)
+            self.assertEqual(len(db.scalars(select(BehavioralSample)).all()), 5)
 
     def test_registration_login_and_protected_profile(self):
         user_id = self.register()

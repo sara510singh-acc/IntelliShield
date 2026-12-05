@@ -1,4 +1,5 @@
 import { getDeviceId } from './utils/device.js'
+import { useKeystrokeCapture } from './utils/useKeystrokeCapture.js'
 import { useState } from 'react'
 import './App.css'
 
@@ -8,6 +9,7 @@ const initialForm = {
 }
 
 function Login({ onNavigate, onLogin })  {
+  const { capture, bindings } = useKeystrokeCapture()
   const [form, setForm] = useState(initialForm)
   const [error, setError] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
@@ -33,7 +35,8 @@ function Login({ onNavigate, onLogin })  {
       return
     }
 
-    if (!form.email.trim() || !form.password) {
+    const password = event.currentTarget.elements.password.value
+    if (!form.email.trim() || !password) {
       setError('Please enter both email and password.')
       return
     }
@@ -45,6 +48,8 @@ function Login({ onNavigate, onLogin })  {
 
     setError('')
     setIsSubmitting(true)
+    const keystrokeFeatures = capture.features(password.length)
+    capture.invalidate()
 
     try {
       const response = await fetch('http://127.0.0.1:8000/auth/login', {
@@ -54,8 +59,9 @@ function Login({ onNavigate, onLogin })  {
         },
         body: JSON.stringify({
           email: form.email.trim(),
-          password: form.password,
+          password,
           device_id: getDeviceId(),
+          keystroke_features: keystrokeFeatures,
         }),
       })
 
@@ -126,6 +132,7 @@ function Login({ onNavigate, onLogin })  {
 
           <label htmlFor="password">Password</label>
           <input
+            {...bindings}
             autoComplete="current-password"
             id="password"
             name="password"
@@ -141,7 +148,7 @@ function Login({ onNavigate, onLogin })  {
               <input
                 id="remember-device"
                 type="checkbox"
-                checked={false}
+                checked={form.rememberDevice}
                 onChange={() => {}}
               />
               <span>Remember this device</span>
@@ -198,9 +205,8 @@ function Login({ onNavigate, onLogin })  {
           <div className="aside-callout">
             <div className="callout-row">
               <span className="signal-dot" aria-hidden="true" />
-              <span>Session trusted</span>
+              <span>Signals recording</span>
             </div>
-            <strong>Low risk</strong>
           </div>
         </div>
       </aside>
