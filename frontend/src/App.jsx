@@ -15,6 +15,7 @@ function App() {
       riskLevel: data.risk_level,
       riskScore: data.risk_score,
       requiresMfa: data.requires_mfa,
+      behavior: data.behavior,
     })
 
     localStorage.removeItem('token')

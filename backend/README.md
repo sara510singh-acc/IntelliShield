@@ -66,6 +66,79 @@ followed by **three failed credential attempts** and an MFA-required login
 with a risk score of **60**. The failed credential attempts were separate
 audit events. The MFA-required outcome returned HTTP 403.
 
+### Milestone 2 typing profiles
+
+On a disposable database with Milestone 1 applied, run
+`psql -X -v ON_ERROR_STOP=1 -f migrations/002_behavioral_biometrics.sql`
+from `backend/`. This adds two RLS-enabled tables and leaves existing tables
+and policies intact. The authenticated `GET /auth/behavior/enrollment` returns
+enrollment status. `POST /auth/behavior/enrollment` accepts a single batch of
+5–10 valid samples and creates a provisional profile in one transaction.
+
+For a manual check, start FastAPI with `python -m uvicorn app.main:app` and
+Vite with `npm run dev` from `frontend/`. Sign in, collect five samples in
+**Typing profile**, and save. Sign out and type the password to sign in
+again, once naturally and once with deliberate pauses. Check that the
+dashboard shows a comparison while contextual risk still controls access.
+Sign out and paste the same password. Authentication should still work
+with an unavailable typing score. The login JSON includes a reason code,
+per-feature deviations when scored, and enrollment status.
+
+```sql
+SELECT outcome, risk_score, context->'behavior' AS behavior
+FROM public.auth_events
+WHERE context ? 'behavior'
+ORDER BY id DESC LIMIT 10;
+```
+
+#### Feature and score definitions
+
+- Dwell is keyup time minus that key's keydown time. Flight is the next
+  keydown minus the preceding key's keyup in keydown order. Overlapping
+  keys can yield negative flight times.
+- Each sample includes the mean and population standard deviation of
+  dwell and flight intervals, total duration from the first keydown to the
+  last keyup, and the number of keystrokes. The browser uses
+  `performance.now()` in milliseconds and requires 8–72 paired keystrokes.
+- The profile stores the mean `μᵢ` and sample standard deviation `sᵢ`
+  of each feature over the enrollment batch. For a login aggregate `xᵢ`,
+  the deviation is `zᵢ = |xᵢ − μᵢ| / max(sᵢ, floorᵢ)`. Floors are 15 ms
+  for each dwell feature, 25 ms for each flight feature, 150 ms for
+  duration, and one keystroke for count.
+- The descriptive anomaly score is
+  `min(100, 25 × sqrt(sum(zᵢ²) / 6))`. It reaches 100 at four RMS
+  standardized deviations. Missing samples or profiles yield a null
+  score. These constants are heuristic and require experimental calibration.
+
+Enrollment uses the same typing task as sign-in. The enrollment field sends
+aggregates only and cannot verify that the typed text matches the password.
+Paste, detected autofill or replacements, held-key repeats, composition, and
+incomplete timing sequences are omitted. Some password managers or virtual
+keyboards do not emit usable events. Timing varies across devices and
+sessions, and aggregate features can be spoofed. Profile status remains
+provisional pending MFA-backed verification, with no automatic updates or
+replacement flow in this milestone.
+
+Enrollment samples live in `behavioral_samples`. Login comparison features
+and results live under `auth_events.context.behavior` after password
+verification. A successful password check alone is insufficient to label
+an evaluation sample as genuine. Keep enrollment data out of the evaluation
+set and use separately collected and labeled attempts for experiments.
+
+#### Live verification results
+
+The project team reported these live observations from a provisional profile
+created with five valid enrollment samples.
+
+| Login observation | Behavioral anomaly score |
+| --- | --- |
+| Normal typing | 13.84 |
+| Abnormal typing | 100 |
+| Missing timing sample | Unavailable (null) |
+
+These observations verify the enrollment and scoring flow. They do not
+establish detection accuracy.
+
 ### Current setup
 
 - FastAPI application entry point in [app/main.py](app/main.py)

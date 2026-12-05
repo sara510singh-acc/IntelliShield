@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.schemas.behavior import BehavioralAssessment, KeystrokeFeatures
 from app.security import BCRYPT_MAX_PASSWORD_BYTES
 
 
@@ -30,6 +31,7 @@ class UserLogin(BaseModel):
     device_id: str | None = None
     user_agent: str | None = None
     ip_address: str | None = None
+    keystroke_features: KeystrokeFeatures | None = None
 
 
 class UserResponse(BaseModel):
@@ -49,3 +51,4 @@ class LoginResponse(BaseModel):
     risk_level: str
     requires_mfa: bool
     user: UserResponse
+    behavior: BehavioralAssessment
