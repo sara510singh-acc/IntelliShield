@@ -1,4 +1,4 @@
-import { getDeviceId } from './utils/device.js'
+import { getDeviceId, getRememberDeviceToken } from './utils/device.js'
 import { useKeystrokeCapture } from './utils/useKeystrokeCapture.js'
 import { useState } from 'react'
 import './App.css'
@@ -8,7 +8,7 @@ const initialForm = {
   password: '',
 }
 
-function Login({ onNavigate, onLogin })  {
+function Login({ onNavigate, onLogin, onChallenge }) {
   const { capture, bindings } = useKeystrokeCapture()
   const [form, setForm] = useState(initialForm)
   const [error, setError] = useState('')
@@ -62,6 +62,7 @@ function Login({ onNavigate, onLogin })  {
           password,
           device_id: getDeviceId(),
           keystroke_features: keystrokeFeatures,
+          remember_device_token: getRememberDeviceToken(),
         }),
       })
 
@@ -71,7 +72,10 @@ function Login({ onNavigate, onLogin })  {
       }
 
       if (response.status === 403) {
-        setError('High-risk login detected. Additional verification is required.')
+        const { detail } = await response.json()
+        setError(detail?.code === 'mfa_enrollment_required'
+          ? 'Authenticator enrollment is required. Set it up from an allowed session.'
+          : 'High-risk login detected. Access denied.')
         return
       }
 
@@ -86,6 +90,10 @@ function Login({ onNavigate, onLogin })  {
       }
 
       const data = await response.json()
+      if (response.status === 202) {
+        onChallenge(data)
+        return
+      }
 
       setSuccessMessage('Login successful.')
       setRiskInfo({
@@ -144,16 +152,6 @@ function Login({ onNavigate, onLogin })  {
           />
 
           <div className="login-options-row">
-            <label className="remember-device" htmlFor="remember-device">
-              <input
-                id="remember-device"
-                type="checkbox"
-                checked={form.rememberDevice}
-                onChange={() => {}}
-              />
-              <span>Remember this device</span>
-            </label>
-
             <button type="button" className="text-link-button">
               Forgot password?
             </button>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import BehavioralEnrollment from './BehavioralEnrollment.jsx'
+import MFASetup from './MFASetup.jsx'
 import './App.css'
 
 function Dashboard({ token, riskInfo, onLogout }) {
@@ -90,11 +91,13 @@ function Dashboard({ token, riskInfo, onLogout }) {
               ? riskInfo.requiresMfa ? 'Yes' : 'No'
               : 'Unavailable'}
           </p>
+          {riskInfo?.mfaVerified && <p>Authenticator verified for this sign-in.</p>}
 
           <p>
             Typing anomaly score: {riskInfo?.behavior?.score ?? 'Unavailable'}
             {riskInfo?.behavior?.status === 'scored' && ' / 100 (provisional comparison)'}
           </p>
+          <MFASetup token={token} onLogout={onLogout} />
           <BehavioralEnrollment token={token} onLogout={onLogout} />
         </>
       )}

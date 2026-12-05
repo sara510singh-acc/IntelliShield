@@ -7,6 +7,7 @@ from fastapi import (
     Depends,
     HTTPException,
     Request,
+    Response,
     status,
 )
 from fastapi.security import (
@@ -18,8 +19,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.behavior import BehavioralProfile
+from app.models.mfa import MFAEnrollment
 from app.models.user import User
 from app.schemas.behavior import BehavioralEnrollment, EnrollmentStatus
+from app.schemas.mfa import ChallengeResponse
 from app.schemas.user import (
     LoginResponse,
     UserCreate,
@@ -39,8 +42,10 @@ from app.services.auth_event_service import (
 from app.services.behavior_service import assess_behavior, create_profile, enrollment_status
 from app.services.device_service import (
     get_user_device,
+    has_device_trust,
     record_device,
 )
+from app.services.mfa_service import create_challenge
 from app.services.risk_engine import build_login_context, calculate_login_risk
 
 
@@ -106,12 +111,13 @@ def register_user(
 # RISK-ADAPTIVE USER LOGIN
 # ==========================================
 
-@router.post("/login", response_model=LoginResponse)
+@router.post("/login", responses={202: {"model": ChallengeResponse}})
 def login_user(
     user: UserLogin,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
-) -> LoginResponse:
+) -> LoginResponse | ChallengeResponse:
 
     device_id = (user.device_id or request.headers.get("x-device-id") or "").strip() or None
     user_agent = (request.headers.get("user-agent") or "").strip() or None
@@ -150,6 +156,7 @@ def login_user(
     context = build_login_context(
         device_id, user_agent, ip_address, existing_device,
         count_recent_failed_attempts(db, user_id),
+        device_trusted=has_device_trust(existing_device, user.remember_device_token),
     )
     risk = calculate_login_risk(context)
     behavior = assess_behavior(user.keystroke_features, db.get(BehavioralProfile, user_id))
@@ -158,28 +165,44 @@ def login_user(
     if user.keystroke_features is not None:
         audit_context["behavior"]["features"] = user.keystroke_features.model_dump()
     outcome = {"low": "success", "medium": "mfa_required", "high": "blocked"}[risk.level]
+    reasons = risk.reason_codes
+    challenge = None
+    if risk.level == "medium":
+        enrollment = db.get(MFAEnrollment, user_id)
+        if enrollment is None or enrollment.confirmed_at is None:
+            outcome = "blocked"
+            reasons = [*reasons, "mfa_enrollment_required"]
+        else:
+            challenge = create_challenge(
+                db, user_id=user_id, device_id=device_id, user_agent=user_agent,
+                ip_address=ip_address, risk_score=risk.score, context=audit_context,
+            )
     record_auth_event(
         db,
         user_id=user_id,
         outcome=outcome,
         context=audit_context,
         risk=risk,
-        reason_codes=risk.reason_codes,
+        reason_codes=reasons,
     )
 
     if risk.level != "low":
         db.commit()
-        detail = (
-            "High-risk login detected. Access denied."
-            if risk.level == "high"
-            else "Additional authentication required."
-        )
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+        if challenge is not None:
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["Cache-Control"] = "no-store"
+            return challenge
+        if risk.level == "medium":
+            raise HTTPException(status_code=403, detail={
+                "code": "mfa_enrollment_required",
+                "message": "Authenticator enrollment is required. Set it up from an allowed session.",
+            })
+        raise HTTPException(status_code=403, detail="High-risk login detected. Access denied.")
 
     if device_id:
         record_device(db, user_id, device_id, user_agent, ip_address)
 
-    response = LoginResponse(
+    result = LoginResponse(
         access_token=create_access_token(user_id, stored_user.email, risk.score, risk.level),
         risk_score=risk.score,
         risk_level=risk.level,
@@ -188,7 +211,7 @@ def login_user(
         behavior=behavior,
     )
     db.commit()
-    return response
+    return result
 
 
 # ==========================================

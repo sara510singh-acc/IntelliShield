@@ -1,10 +1,21 @@
 ﻿from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from cryptography.fernet import Fernet
 
 
 class Settings(BaseSettings):
     database_url: str
     secret_key: SecretStr = Field(min_length=32)
+    mfa_encryption_key: SecretStr
+
+    @field_validator("mfa_encryption_key")
+    @classmethod
+    def validate_mfa_encryption_key(cls, value: SecretStr) -> SecretStr:
+        try:
+            Fernet(value.get_secret_value())
+        except (ValueError, TypeError):
+            raise ValueError("MFA encryption key must be a valid Fernet key") from None
+        return value
 
     @field_validator("secret_key")
     @classmethod

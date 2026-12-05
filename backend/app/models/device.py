@@ -27,7 +27,7 @@ class UserDevice(Base):
     )
 
     id = Column(
-        BigInteger,
+        BigInteger().with_variant(Integer(), "sqlite"),
         primary_key=True,
         autoincrement=True,
     )
@@ -70,3 +70,5 @@ class UserDevice(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+    trust_token_digest = Column(String(64), nullable=True)

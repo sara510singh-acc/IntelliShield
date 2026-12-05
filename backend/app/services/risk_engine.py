@@ -29,6 +29,7 @@ def build_login_context(
     ip_address: str | None,
     existing_device: UserDevice | None = None,
     recent_failed_attempts: int | None = None,
+    device_trusted: bool = False,
 ) -> LoginContext:
     if not device_id:
         device_status = "missing"
@@ -37,7 +38,7 @@ def build_login_context(
     elif existing_device is None:
         device_status = "new"
     else:
-        device_status = "trusted" if existing_device.is_trusted else "recognized_untrusted"
+        device_status = "trusted" if device_trusted else "recognized_untrusted"
 
     return LoginContext(
         device_status=device_status,

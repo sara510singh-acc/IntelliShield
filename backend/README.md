@@ -4,9 +4,9 @@ This backend is built with FastAPI and SQLAlchemy for user authentication and ap
 
 ### Database setup and Milestone 1 verification
 
-The application expects an existing schema. Configure `DATABASE_URL` and a
-random `SECRET_KEY` of at least 32 characters through the backend environment
-or its local `.env` before starting the API.
+The application expects an existing schema. Configure `DATABASE_URL`, a
+random `SECRET_KEY` of at least 32 characters, and `MFA_ENCRYPTION_KEY`
+through the backend environment or its local `.env` before starting the API.
 
 Apply the tracked SQL from the `backend` directory. Run each script once.
 Use PostgreSQL connection settings for a disposable database through libpq
@@ -18,6 +18,8 @@ before applying any script to live Supabase.
 psql -X -v ON_ERROR_STOP=1 -f migrations/000_baseline.sql
 # Fresh and existing databases with users and user_devices tables
 psql -X -v ON_ERROR_STOP=1 -f migrations/001_auth_events.sql
+psql -X -v ON_ERROR_STOP=1 -f migrations/002_behavioral_biometrics.sql
+psql -X -v ON_ERROR_STOP=1 -f migrations/003_totp_mfa.sql
 python -m uvicorn app.main:app
 ```
 
@@ -38,14 +40,15 @@ the disposable database. Register and sign in to a test account, call
 both that account and a nonexistent address. Inspect the committed rows as
 the database owner.
 
-To verify both rejection decisions, first sign in with a device ID and a
-known User-Agent so the test device is recorded. Send two incorrect
-passwords for that account, then use the correct password with a new
-device ID and the original User-Agent. Expect HTTP 403 and an
-`mfa_required` row with a score of 50. Send one more incorrect password,
-then use the correct password with the original device ID and a different
-User-Agent. With the same client IP and all three failures inside the
-15-minute window, expect HTTP 403 and a `blocked` row with a score of 75.
+To verify both risk decisions, first sign in with a device ID and a known
+User-Agent so the test device is recorded. Send two incorrect passwords,
+then use the correct password with a new device ID and the original
+User-Agent. The score is 50. Expect HTTP 202 and an `mfa_required` row
+with confirmed enrollment, or HTTP 403 and a `blocked` row with the
+`mfa_enrollment_required` reason without it. Send one more incorrect
+password, then use the correct password with the original untrusted device
+ID and a different User-Agent. With the same IP and all three failures
+within 15 minutes, expect HTTP 403 and a `blocked` row with a score of 75.
 
 ```sql
 SELECT outcome, user_id, context, risk_score, risk_level, reason_codes, created_at
@@ -57,7 +60,7 @@ are logged with a null score and the same HTTP 401 response for known and
 unknown accounts. The policy adds 15 points per known-account credential
 failure in the last 15 minutes, capped at 45 points. Scores below 50 permit
 access, 50–74 require MFA, and scores of 75 or more deny access. MFA-required
-responses use HTTP 403 until the TOTP milestone supplies a verification flow.
+responses in Milestone 1 used HTTP 403. The current TOTP flow is documented below.
 
 ### Recorded Milestone 1 verification
 
@@ -138,6 +141,44 @@ created with five valid enrollment samples.
 
 These observations verify the enrollment and scoring flow. They do not
 establish detection accuracy.
+
+### Milestone 3 risk-adaptive TOTP
+
+Install the backend requirements. Generate a separate Fernet key using
+`cryptography.fernet.Fernet.generate_key()` and place it directly in your
+local secret configuration. Reuse the same key across API instances and
+restarts so existing encrypted enrollments remain readable.
+
+On a disposable PostgreSQL database with Milestones 1 and 2 applied, run
+`psql -X -v ON_ERROR_STOP=1 -f migrations/003_totp_mfa.sql` from `backend/`.
+The SQL creates RLS-enabled MFA and challenge tables and adds a nullable
+remember-token digest to the existing device table.
+
+1. Start FastAPI with `python -m uvicorn app.main:app` and Vite with
+   `npm run dev` from `frontend/`. Sign in from a low-risk session.
+2. Under **Authenticator app**, re-enter your password, scan the local QR
+   code or enter the manual key, and confirm a current authenticator code.
+3. Sign out. Enter a wrong password three times, then enter the correct
+   password on the same recognized browser with unchanged context. An
+   untrusted device scores 60. The API should return HTTP 202 and display
+   the OTP challenge. Wait for a fresh code after enrollment confirmation.
+4. Verify the fresh code and select **Remember this device after verification**.
+   The dashboard should load only after verification. Reusing the
+   challenge or code should fail. An unenrolled test account in the same
+   medium-risk situation should receive HTTP 403 with
+   `mfa_enrollment_required`. A high-risk attempt still receives a denial.
+
+Challenges expire after five minutes and accept up to five incorrect codes.
+An account also has a five-attempt budget in a five-minute OTP failure
+window, shared across challenges. Pending setup expires after ten minutes.
+Verification accepts the current or adjacent 30-second TOTP step and
+consumes the matched step across enrollment and login in one transaction.
+The remembered-browser token is issued only after MFA, stored in the browser,
+and stored as a digest on the server. A device ID alone carries no trust.
+Trust can reduce the contextual score and never overrides a medium or high
+decision. This milestone has no recovery, key rotation, device-management,
+or scheduled expired-challenge cleanup. Browser storage and API transport
+need appropriate protection in a shared deployment.
 
 ### Current setup
 

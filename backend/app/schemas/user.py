@@ -32,6 +32,7 @@ class UserLogin(BaseModel):
     user_agent: str | None = None
     ip_address: str | None = None
     keystroke_features: KeystrokeFeatures | None = None
+    remember_device_token: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class UserResponse(BaseModel):
@@ -52,3 +53,5 @@ class LoginResponse(BaseModel):
     requires_mfa: bool
     user: UserResponse
     behavior: BehavioralAssessment
+    mfa_verified: bool = False
+    remember_device_token: str | None = None
