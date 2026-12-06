@@ -1,9 +1,18 @@
 from datetime import datetime, timezone
+from secrets import compare_digest
 
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models.device import UserDevice
+from app.security import token_digest
+
+
+def has_device_trust(device: UserDevice | None, token: str | None) -> bool:
+    return bool(
+        device and device.is_trusted and device.trust_token_digest and token
+        and compare_digest(device.trust_token_digest, token_digest(token))
+    )
 
 #Retrieves an existing device belonging to a specific user
 def get_user_device(
@@ -28,9 +37,15 @@ def record_device(
     device_id: str,
     user_agent: str | None,
     ip_address: str | None,
+    trust_token: str | None = None,
 ) -> UserDevice:
 
     now = datetime.now(timezone.utc)
+    trust = {
+        "is_trusted": True,
+        "trusted_at": now,
+        "trust_token_digest": token_digest(trust_token),
+    } if trust_token else {}
 
     statement = insert(UserDevice).values(
         user_id=user_id,
@@ -38,9 +53,9 @@ def record_device(
         device_name="Browser device",
         user_agent=user_agent,
         last_ip_address=ip_address,
-        is_trusted=False,
         first_seen_at=now,
         last_seen_at=now,
+        **trust,
     )
 #Creates or updates a device record
     statement = statement.on_conflict_do_update(
@@ -49,6 +64,7 @@ def record_device(
             "user_agent": user_agent,
             "last_ip_address": ip_address,
             "last_seen_at": now,
+            **trust,
         },
     )
 

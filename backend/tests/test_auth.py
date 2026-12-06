@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import jwt
+import pyotp
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, select
@@ -13,15 +15,19 @@ from sqlalchemy.pool import StaticPool
 
 
 TEST_KEY = "isolated-tests-only-signing-key-0000"
+TEST_MFA_KEY = Fernet.generate_key().decode("ascii")
 DATABASE_URL = "sqlite+pysqlite://"
-with patch.dict(os.environ, {"DATABASE_URL": DATABASE_URL, "SECRET_KEY": TEST_KEY}):
+with patch.dict(os.environ, {
+    "DATABASE_URL": DATABASE_URL, "SECRET_KEY": TEST_KEY, "MFA_ENCRYPTION_KEY": TEST_MFA_KEY,
+}):
     from app.config import Settings
     from app.database import Base, get_db
     from app.main import app
     from app.models.auth_event import AuthEvent
     from app.models.behavior import BehavioralProfile, BehavioralSample
     from app.models.device import UserDevice
-    from app.security import create_access_token, verify_access_token
+    from app.models.mfa import AuthChallenge, MFAEnrollment
+    from app.security import create_access_token, token_digest, verify_access_token
     from app.services.auth_event_service import count_recent_failed_attempts
     from app.services.risk_engine import build_login_context, calculate_login_risk
 
@@ -32,6 +38,8 @@ ACCOUNT = {
     "password": "test-password",
 }
 ENROLLMENT_URL = "/auth/behavior/enrollment"
+MFA_URL = "/auth/mfa"
+OTP_TIME = 1_800_000_000
 TIMING = {
     "dwell_mean_ms": 80, "dwell_std_ms": 15, "flight_mean_ms": 40,
     "flight_std_ms": 20, "duration_ms": 1000, "keystroke_count": 12,
@@ -66,6 +74,114 @@ class AuthenticationTests(unittest.TestCase):
     def events(self):
         with Session(self.engine) as db:
             return db.scalars(select(AuthEvent).order_by(AuthEvent.id)).all()
+
+    def start_totp_setup(self):
+        self.clock = self.enterContext(patch("app.routers.mfa.now_seconds", return_value=OTP_TIME))
+        self.enterContext(patch("app.services.mfa_service.now_seconds", return_value=OTP_TIME))
+        user_id = self.register()
+        token = self.login().json()["access_token"]
+        self.headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.get(f"{MFA_URL}/status").status_code, 401)
+        self.assertEqual(
+            self.client.get(f"{MFA_URL}/status", headers=self.headers).json(),
+            {"status": "not_enrolled"},
+        )
+        request = {"password": ACCOUNT["password"]}
+        self.assertEqual(self.client.post(f"{MFA_URL}/enroll", json=request).status_code, 401)
+        bad = self.client.post(f"{MFA_URL}/enroll", json={"password": "incorrect"}, headers=self.headers)
+        self.assertEqual(bad.status_code, 401)
+        response = self.client.post(f"{MFA_URL}/enroll", json=request, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        setup = response.json()
+        self.assertTrue(setup["qr_code"].startswith("data:image/svg+xml;base64,"))
+        with Session(self.engine) as db:
+            stored = db.get(MFAEnrollment, user_id)
+            self.assertNotEqual(stored.secret_ciphertext, setup["setup_key"])
+            decrypted = Fernet(TEST_MFA_KEY).decrypt(stored.secret_ciphertext).decode("ascii")
+            self.assertTrue(decrypted == setup["setup_key"])
+        self.totp = pyotp.TOTP(setup["setup_key"])
+        return user_id
+
+    def confirm_totp(self):
+        self.assertEqual(self.client.get(f"{MFA_URL}/status", headers=self.headers).json()["status"], "pending")
+        wrong = self.client.post(f"{MFA_URL}/confirm", json={"otp": self.invalid_otp()}, headers=self.headers)
+        self.assertEqual(wrong.status_code, 401)
+        result = self.client.post(
+            f"{MFA_URL}/confirm", json={"otp": self.totp.at(OTP_TIME)}, headers=self.headers,
+        )
+        self.assertEqual(result.json(), {"status": "confirmed"})
+        self.assertEqual(self.client.get(f"{MFA_URL}/status", headers=self.headers).json(), result.json())
+        response = self.client.post(
+            f"{MFA_URL}/enroll", json={"password": ACCOUNT["password"]}, headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn("setup_key", response.json())
+        for _ in range(2):
+            self.assertEqual(self.login(password="incorrect").status_code, 401)
+
+    def invalid_otp(self):
+        used = {self.totp.at(self.clock.return_value + offset) for offset in (-30, 0, 30)}
+        return next(f"{value:06d}" for value in range(4) if f"{value:06d}" not in used)
+
+    def challenge(self, device_id="new"):
+        response = self.login(device_id=device_id, keystroke_features=TIMING)
+        self.assertEqual(response.status_code, 202)
+        info = response.json()
+        self.assertNotIn("access_token", info)
+        self.assertEqual(self.events()[-1].outcome, "mfa_required")
+        return info["challenge_token"]
+
+    def verify(self, token, otp, **options):
+        return self.client.post(
+            f"{MFA_URL}/verify", json={"challenge_token": token, "otp": otp, **options},
+        )
+
+    def test_totp_setup_challenge_token_and_trusted_device(self):
+        user_id = self.start_totp_setup()
+        self.confirm_totp()
+        token = self.challenge()
+        reused_confirmation = self.verify(token, self.totp.at(OTP_TIME))
+        self.assertEqual(reused_confirmation.json()["detail"]["code"], "mfa_otp_replayed")
+        self.clock.return_value = OTP_TIME + 30
+        otp = self.totp.at(self.clock.return_value)
+        verified = self.verify(token, otp, remember_device=True)
+        self.assertEqual(verified.status_code, 200)
+        data = verified.json()
+        self.assertTrue(data["mfa_verified"])
+        self.assertEqual(data["behavior"]["reason_code"], "profile_unavailable")
+        self.assertEqual(verify_access_token(data["access_token"])["sub"], str(user_id))
+        remembered = data["remember_device_token"]
+        with Session(self.engine) as db:
+            self.assertIsNotNone(db.get(AuthChallenge, token_digest(token)).consumed_at)
+            device = db.scalar(select(UserDevice).where(UserDevice.device_id == "new"))
+            self.assertTrue(device.is_trusted)
+            self.assertEqual(device.trust_token_digest, token_digest(remembered))
+        self.assertEqual(self.events()[-1].reason_codes, ["mfa_verified"])
+        self.assertEqual(self.verify(token, otp).json()["detail"]["code"], "mfa_challenge_used")
+        second = self.challenge("other")
+        self.assertEqual(self.verify(second, otp).json()["detail"]["code"], "mfa_otp_replayed")
+        self.assertEqual(self.login(device_id="new").json()["risk_score"], 45)
+        self.assertEqual(self.login(device_id="new", remember_device_token=remembered).json()["risk_score"], 30)
+
+    def test_totp_attempt_limits_across_challenges_and_expiry(self):
+        self.start_totp_setup()
+        self.confirm_totp()
+        first = self.challenge()
+        second = self.challenge()
+        for index in range(5):
+            response = self.verify(first, self.invalid_otp())
+            self.assertEqual(response.status_code, 429 if index == 4 else 401)
+            self.assertNotIn("access_token", response.json())
+        exhausted = self.verify(first, self.totp.at(OTP_TIME + 30))
+        self.assertEqual(exhausted.json()["detail"]["code"], "mfa_challenge_attempts_exhausted")
+        limited = self.verify(second, self.totp.at(OTP_TIME + 30))
+        self.assertEqual(limited.json()["detail"]["code"], "mfa_rate_limited")
+        self.clock.return_value = OTP_TIME + 301
+        expired = self.verify(second, self.totp.at(self.clock.return_value))
+        self.assertEqual(expired.status_code, 410)
+        self.assertEqual(expired.json()["detail"]["code"], "mfa_challenge_expired")
+        self.assertEqual(self.events()[-1].reason_codes, ["mfa_challenge_expired"])
 
     def test_audit_rejects_unknown_risk_level(self):
         with Session(self.engine) as db:
@@ -186,8 +302,8 @@ class AuthenticationTests(unittest.TestCase):
             self.assertEqual(self.login(password="incorrect").status_code, 401)
         challenge = self.login(device_id="new")
         self.assertEqual(challenge.status_code, 403)
-        self.assertEqual(challenge.json(), {"detail": "Additional authentication required."})
-        self.assertEqual(self.events()[-1].outcome, "mfa_required")
+        self.assertEqual(challenge.json()["detail"]["code"], "mfa_enrollment_required")
+        self.assertEqual(self.events()[-1].outcome, "blocked")
         self.assertEqual(self.events()[-1].risk_score, 50)
 
         self.assertEqual(self.login(password="incorrect").status_code, 401)
@@ -246,13 +362,21 @@ class RiskAndTokenTests(unittest.TestCase):
         self.assertEqual((result.score, result.level), (80, "high"))
 
     def test_jwt_signing_key_is_required_and_must_be_valid(self):
-        with patch.dict(os.environ, {"DATABASE_URL": DATABASE_URL}, clear=True):
+        with patch.dict(os.environ, {"DATABASE_URL": DATABASE_URL, "MFA_ENCRYPTION_KEY": TEST_MFA_KEY}, clear=True):
             with self.assertRaises(ValidationError):
                 Settings(_env_file=None)
             for invalid_key in ("short", " " * 32):
                 with patch.dict(os.environ, {"SECRET_KEY": invalid_key}):
                     with self.assertRaises(ValidationError):
                         Settings(_env_file=None)
+
+    def test_mfa_encryption_key_is_required_and_validated(self):
+        with patch.dict(os.environ, {"DATABASE_URL": DATABASE_URL, "SECRET_KEY": TEST_KEY}, clear=True):
+            with self.assertRaises(ValidationError):
+                Settings(_env_file=None)
+            with patch.dict(os.environ, {"MFA_ENCRYPTION_KEY": "invalid"}):
+                with self.assertRaises(ValidationError):
+                    Settings(_env_file=None)
 
     def test_jwt_verification(self):
         token = create_access_token(1, ACCOUNT["email"], 20, "low")

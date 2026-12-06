@@ -2,10 +2,15 @@
 
 import jwt
 import bcrypt
+from hashlib import sha256
 
 from app.config import settings
 
 BCRYPT_MAX_PASSWORD_BYTES = 72
+
+
+def token_digest(token: str) -> str:
+    return sha256(token.encode("ascii")).hexdigest()
 
 
 def hash_password(password: str) -> str:
