@@ -283,6 +283,48 @@ class AuthenticationTests(unittest.TestCase):
         self.assertNotIn(ACCOUNT["password"], str(event.context))
         self.assertNotIn(token, str(event.context))
 
+    def test_analytics_requires_authentication_and_only_returns_owned_safe_data(self):
+        user_id = self.register()
+        token = create_access_token(user_id, ACCOUNT["email"], 0, "low")
+        url = "/auth/analytics"
+        headers = {"Authorization": f"Bearer {token}"}
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.assertEqual(self.client.get(url, headers={"Authorization": "Bearer invalid"}).status_code, 401)
+        self.assertEqual(self.client.get(url, headers=headers).json()["recent"], [])
+        other = self.client.post("/auth/register", json=ACCOUNT | {"email": "other@example.com"}).json()["id"]
+        with Session(self.engine) as db:
+            db.add_all([
+                AuthEvent(user_id=user_id, outcome="failed", context={}, reason_codes=["invalid_credentials"])
+                for _ in range(20)
+            ])
+            db.add_all([
+                AuthEvent(user_id=other, outcome="blocked", context={}, reason_codes=[]),
+                AuthEvent(outcome="failed", context={}, reason_codes=[]),
+                AuthEvent(user_id=user_id, outcome="success", context={"behavior": {"score": 12, "features": TIMING}},
+                          reason_codes=[], risk_score=15, risk_level="low"),
+                AuthEvent(user_id=user_id, outcome="mfa_required", risk_score=60, risk_level="medium",
+                          reason_codes=["risk_decision_mfa", "private-value"],
+                          context={"private": "private-value", "hybrid_risk": {
+                              "contextual_rules": {"score": 50}, "contextual_ml": {"classifier_score": 0.6, "points": 10},
+                          }}),
+            ])
+            db.commit()
+
+        response = self.client.get(f"{url}?user_id={other}", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        data = response.json()
+        self.assertEqual(data["counts"], {"total": 22, "success": 1, "failed": 20, "blocked": 0, "mfa_required": 1})
+        self.assertEqual(data["risk_distribution"], {"low": 1, "medium": 1, "high": 0, "unscored": 20})
+        self.assertEqual(len(data["recent"]), 20)
+        latest, legacy, failed = data["recent"][:3]
+        self.assertEqual(latest["explanations"], ["The risk score required an authenticator check."])
+        self.assertEqual(latest["components"]["contextual_ml"], {"score": 0.6, "points": 10})
+        self.assertEqual(legacy["components"]["statistical_behavior"], {"score": 12, "points": None})
+        self.assertIsNone(failed["risk_score"])
+        self.assertNotIn("private-value", response.text)
+        self.assertNotIn("dwell_mean_ms", response.text)
+
     def test_registration_enforces_bcrypt_limit_and_redacts_invalid_input(self):
         for password in ("z8$Q", "é" * 37, "a" * 73):
             with self.subTest(password_length=len(password)):

@@ -84,11 +84,13 @@ export default function BehavioralEnrollment({ token, onLogout }) {
     <section aria-labelledby="enrollment-title">
       <h2 id="enrollment-title">Typing profile</h2>
       {error && <p role="alert">{error}</p>}
+      {!enrollment && !error && <p role="status">Checking typing profile status…</p>}
       {enrollment?.status === 'provisional' && (
-        <p>Provisional profile saved with {enrollment.sample_count} samples. It does not affect sign-in decisions.</p>
+        <p>Provisional profile saved with {enrollment.sample_count} samples. Unusual typing can increase sign-in risk.</p>
       )}
       {enrollment?.status === 'not_enrolled' && (
         <>
+          <p>Typing profile not enrolled.</p>
           <p>Type your sign-in password naturally 5 to 10 times. Only timing statistics are sent.</p>
           <form onSubmit={addSample}>
             <label htmlFor="typing-sample">Practice typing sample</label>

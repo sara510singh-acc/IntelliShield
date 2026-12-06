@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.routers import auth, mfa
+from app.routers import analytics, auth, mfa
 from app.services.ml_risk import RiskModels
 
 
@@ -35,6 +35,7 @@ app.add_middleware(
 
 app.include_router(auth.router, prefix="/auth")
 app.include_router(mfa.router, prefix="/auth/mfa")
+app.include_router(analytics.router, prefix="/auth")
 
 
 @app.exception_handler(RequestValidationError)

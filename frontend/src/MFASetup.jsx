@@ -95,6 +95,8 @@ export default function MFASetup({ token, onLogout }) {
       )}
       {error && <p role="alert">{error}</p>}
       {status === 'confirmed' && <p>Authenticator confirmed.</p>}
+      {status === 'not_enrolled' && <p>Authenticator not enrolled.</p>}
+      {status === 'pending' && <p>Authenticator confirmation pending.</p>}
       {(status === 'not_enrolled' || status === 'pending') && !setup && (
         <form onSubmit={(event) => submit(event, 'enroll')}>
           <label htmlFor="mfa-password">Confirm your password</label>

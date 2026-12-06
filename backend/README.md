@@ -121,6 +121,22 @@ python -m uvicorn app.main:app --reload
 
 Additional behavioral enrollment and MFA setup, confirmation and verification routes are available through Swagger UI. Consult the generated OpenAPI schema for their exact paths and payloads.
 
+## Security analytics
+
+`GET /auth/analytics` requires the same bearer token as `GET /auth/me`.
+It scopes both queries to that authenticated user. The response contains
+all-time event counts and risk-level totals, plus the latest 20 events in
+descending timestamp and ID order. Counts represent audit rows, including
+authenticator setup and verification events. A sign-in may generate multiple
+rows. The dashboard charts recent scores in chronological order.
+
+The endpoint returns allowlisted explanations and numeric component scores
+and points. Older events and unavailable signals may have null values.
+Unassigned events are excluded. Responses are marked `Cache-Control: no-store`.
+The dashboard refreshes on demand and uses the existing
+`GET /auth/behavior/enrollment` and `GET /auth/mfa/status` endpoints for
+enrollment. No database migration is required.
+
 ## Hybrid Risk Assessment
 
 The backend assesses device recognition and trust, IP address and browser information, changes in context and recent failed credential attempts.

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import BehavioralEnrollment from './BehavioralEnrollment.jsx'
 import MFASetup from './MFASetup.jsx'
-import './App.css'
+import SecurityAnalytics from './SecurityAnalytics.jsx'
+import './Dashboard.css'
 
 function Dashboard({ token, riskInfo, onLogout }) {
   const [user, setUser] = useState(null)
@@ -46,62 +47,47 @@ function Dashboard({ token, riskInfo, onLogout }) {
   }, [token, onLogout])
 
   return (
-    <main style={{ padding: '40px' }}>
-      <header
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-        }}
-      >
-        <h1>IntelliShield</h1>
-
-        <button onClick={onLogout}>
-          Logout
-        </button>
-      </header>
-
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : !user ? (
-        <p>Verifying your session...</p>
-      ) : (
-        <>
-          <h2>Welcome back, {user.full_name}</h2>
-
-          <p>{user.email}</p>
-
-          <hr />
-
-          <h2>Security Overview</h2>
-
-          <p>Session: Authenticated</p>
-
-          <p>
-            Risk Level: {riskInfo?.riskLevel ?? 'Unavailable'}
-          </p>
-
-          <p>
-            Risk Score: {riskInfo?.riskScore ?? 'Unavailable'}
-          </p>
-
-          <p>
-            MFA Required:{' '}
-            {riskInfo
-              ? riskInfo.requiresMfa ? 'Yes' : 'No'
-              : 'Unavailable'}
-          </p>
-          {riskInfo?.mfaVerified && <p>Authenticator verified for this sign-in.</p>}
-
-          <p>
-            Typing anomaly score: {riskInfo?.behavior?.score ?? 'Unavailable'}
-            {riskInfo?.behavior?.status === 'scored' && ' / 100 (provisional comparison)'}
-          </p>
-          <MFASetup token={token} onLogout={onLogout} />
-          <BehavioralEnrollment token={token} onLogout={onLogout} />
-        </>
-      )}
-    </main>
+    <div className="shield-dashboard">
+      <aside className="shield-sidebar">
+        <a className="shield-brand" href="#overview"><span aria-hidden="true">⬡</span> IntelliShield</a>
+        <nav aria-label="Dashboard">
+          <a href="#overview"><span aria-hidden="true">▦</span> Overview</a>
+          <a href="#risk-intelligence"><span aria-hidden="true">⌁</span> Risk intelligence</a>
+          <a href="#authentication-history"><span aria-hidden="true">◷</span> Authentication history</a>
+          <a href="#account-protection"><span aria-hidden="true">◇</span> Account protection</a>
+        </nav>
+      </aside>
+      <main className="shield-main" id="overview">
+        <header className="shield-top">
+          <span>Security console</span>
+          <div>{user && <span className="shield-email">{user.email}</span>}
+            <button onClick={onLogout}>Sign out</button></div>
+        </header>
+        {error ? <p className="shield-state" role="alert">{error}</p> : !user ? (
+          <p className="shield-state" role="status">Verifying your session…</p>
+        ) : (
+          <div className="shield-content">
+            <div className="shield-intro">
+              <div><h1>Security overview</h1><p>Welcome back, {user.full_name}.</p></div>
+              <dl className="shield-session">
+                <div><dt>Session risk</dt><dd>{riskInfo?.riskScore ?? 'Unavailable'}</dd></div>
+                <div><dt>Risk level</dt><dd><span className={'risk-chip risk-' + (riskInfo?.riskLevel ?? 'unscored')}>{riskInfo?.riskLevel ?? 'Unscored'}</span></dd></div>
+                <div><dt>Session MFA</dt><dd>{riskInfo?.mfaVerified ? 'Verified' : riskInfo ? (riskInfo.requiresMfa ? 'Required' : 'Not required') : 'Unavailable'}</dd></div>
+                <div><dt>Typing anomaly</dt><dd>{riskInfo?.behavior?.score ?? 'Unavailable'}</dd></div>
+              </dl>
+            </div>
+            <SecurityAnalytics key={token} token={token} onLogout={onLogout} />
+            <section id="account-protection" aria-labelledby="protection-heading">
+              <h2 id="protection-heading">Account protection</h2>
+              <div className="shield-protection">
+                <BehavioralEnrollment token={token} onLogout={onLogout} />
+                <MFASetup token={token} onLogout={onLogout} />
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+    </div>
   )
 }
 
