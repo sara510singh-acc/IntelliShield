@@ -1,0 +1,69 @@
+{
+  "dataset": "synthetic_context",
+  "model": "random_forest",
+  "input_format": "pandas DataFrame",
+  "features": [
+    {
+      "name": "device_status",
+      "type": "string",
+      "training_categories": [
+        "missing",
+        "new",
+        "recognized_untrusted",
+        "trusted"
+      ],
+      "unknown_category_encoding": "all zeros"
+    },
+    {
+      "name": "ip_present",
+      "type": "integer",
+      "allowed": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "ip_changed",
+      "type": "integer",
+      "allowed": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "user_agent_present",
+      "type": "integer",
+      "allowed": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "user_agent_changed",
+      "type": "integer",
+      "allowed": [
+        0,
+        1
+      ]
+    },
+    {
+      "name": "recent_failed_attempts",
+      "type": "integer",
+      "observed_range": [
+        0,
+        5
+      ]
+    }
+  ],
+  "class_order": [
+    0,
+    1
+  ],
+  "positive_class": 1,
+  "prediction_rule": "predict_proba for class 1 >= threshold",
+  "threshold": 0.2604105314482113,
+  "artifact": {
+    "file": "model.joblib",
+    "sha256": "171ab1ec6ba46112e61065ec4161a0c41c35d5ee35aca64de1ff2ecc98a822c1"
+  }
+}
