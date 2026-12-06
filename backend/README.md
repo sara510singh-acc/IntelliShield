@@ -1,205 +1,203 @@
-## IntelliShield Backend
+# IntelliShield — Backend
 
-This backend is built with FastAPI and SQLAlchemy for user authentication and application data access.
+The IntelliShield backend provides secure, risk-adaptive authentication through a REST API. It combines credential verification, device intelligence, contextual risk assessment, behavioral biometrics and adaptive multi-factor authentication.
 
-### Database setup and Milestone 1 verification
+## Technology Stack
 
-The application expects an existing schema. Configure `DATABASE_URL` and a
-random `SECRET_KEY` of at least 32 characters through the backend environment
-or its local `.env` before starting the API.
-
-Apply the tracked SQL from the `backend` directory. Run each script once.
-Use PostgreSQL connection settings for a disposable database through libpq
-environment variables or a configured service. Obtain explicit approval
-before applying any script to live Supabase.
-
-```powershell
-# Fresh database only
-psql -X -v ON_ERROR_STOP=1 -f migrations/000_baseline.sql
-# Fresh and existing databases with users and user_devices tables
-psql -X -v ON_ERROR_STOP=1 -f migrations/001_auth_events.sql
-python -m uvicorn app.main:app
-```
-
-The audit migration leaves existing tables and RLS policies intact. The
-new table has RLS enabled without public policies. Use the table owner or a
-backend database role with the required grants and RLS access.
-
-Install test dependencies and run the isolated suite from `backend`.
-
-```powershell
-python -m pip install -r requirements-test.txt
-python -m unittest discover -s tests -v
-```
-
-For a manual check, use the frontend or `http://127.0.0.1:8000/docs` against
-the disposable database. Register and sign in to a test account, call
-`GET /auth/me` with its bearer token, and submit an incorrect password for
-both that account and a nonexistent address. Inspect the committed rows as
-the database owner.
-
-To verify both rejection decisions, first sign in with a device ID and a
-known User-Agent so the test device is recorded. Send two incorrect
-passwords for that account, then use the correct password with a new
-device ID and the original User-Agent. Expect HTTP 403 and an
-`mfa_required` row with a score of 50. Send one more incorrect password,
-then use the correct password with the original device ID and a different
-User-Agent. With the same client IP and all three failures inside the
-15-minute window, expect HTTP 403 and a `blocked` row with a score of 75.
-
-```sql
-SELECT outcome, user_id, context, risk_score, risk_level, reason_codes, created_at
-FROM public.auth_events ORDER BY id DESC LIMIT 20;
-```
-
-Successful credential checks receive a contextual score. Failed credentials
-are logged with a null score and the same HTTP 401 response for known and
-unknown accounts. The policy adds 15 points per known-account credential
-failure in the last 15 minutes, capped at 45 points. Scores below 50 permit
-access, 50–74 require MFA, and scores of 75 or more deny access. MFA-required
-responses use HTTP 403 until the TOTP milestone supplies a verification flow.
-
-### Recorded Milestone 1 verification
-
-The project team reported a successful login with a risk score of **20**,
-followed by **three failed credential attempts** and an MFA-required login
-with a risk score of **60**. The failed credential attempts were separate
-audit events. The MFA-required outcome returned HTTP 403.
-
-### Milestone 2 typing profiles
-
-On a disposable database with Milestone 1 applied, run
-`psql -X -v ON_ERROR_STOP=1 -f migrations/002_behavioral_biometrics.sql`
-from `backend/`. This adds two RLS-enabled tables and leaves existing tables
-and policies intact. The authenticated `GET /auth/behavior/enrollment` returns
-enrollment status. `POST /auth/behavior/enrollment` accepts a single batch of
-5–10 valid samples and creates a provisional profile in one transaction.
-
-For a manual check, start FastAPI with `python -m uvicorn app.main:app` and
-Vite with `npm run dev` from `frontend/`. Sign in, collect five samples in
-**Typing profile**, and save. Sign out and type the password to sign in
-again, once naturally and once with deliberate pauses. Check that the
-dashboard shows a comparison while contextual risk still controls access.
-Sign out and paste the same password. Authentication should still work
-with an unavailable typing score. The login JSON includes a reason code,
-per-feature deviations when scored, and enrollment status.
-
-```sql
-SELECT outcome, risk_score, context->'behavior' AS behavior
-FROM public.auth_events
-WHERE context ? 'behavior'
-ORDER BY id DESC LIMIT 10;
-```
-
-#### Feature and score definitions
-
-- Dwell is keyup time minus that key's keydown time. Flight is the next
-  keydown minus the preceding key's keyup in keydown order. Overlapping
-  keys can yield negative flight times.
-- Each sample includes the mean and population standard deviation of
-  dwell and flight intervals, total duration from the first keydown to the
-  last keyup, and the number of keystrokes. The browser uses
-  `performance.now()` in milliseconds and requires 8–72 paired keystrokes.
-- The profile stores the mean `μᵢ` and sample standard deviation `sᵢ`
-  of each feature over the enrollment batch. For a login aggregate `xᵢ`,
-  the deviation is `zᵢ = |xᵢ − μᵢ| / max(sᵢ, floorᵢ)`. Floors are 15 ms
-  for each dwell feature, 25 ms for each flight feature, 150 ms for
-  duration, and one keystroke for count.
-- The descriptive anomaly score is
-  `min(100, 25 × sqrt(sum(zᵢ²) / 6))`. It reaches 100 at four RMS
-  standardized deviations. Missing samples or profiles yield a null
-  score. These constants are heuristic and require experimental calibration.
-
-Enrollment uses the same typing task as sign-in. The enrollment field sends
-aggregates only and cannot verify that the typed text matches the password.
-Paste, detected autofill or replacements, held-key repeats, composition, and
-incomplete timing sequences are omitted. Some password managers or virtual
-keyboards do not emit usable events. Timing varies across devices and
-sessions, and aggregate features can be spoofed. Profile status remains
-provisional pending MFA-backed verification, with no automatic updates or
-replacement flow in this milestone.
-
-Enrollment samples live in `behavioral_samples`. Login comparison features
-and results live under `auth_events.context.behavior` after password
-verification. A successful password check alone is insufficient to label
-an evaluation sample as genuine. Keep enrollment data out of the evaluation
-set and use separately collected and labeled attempts for experiments.
-
-#### Live verification results
-
-The project team reported these live observations from a provisional profile
-created with five valid enrollment samples.
-
-| Login observation | Behavioral anomaly score |
+| Technology | Purpose |
 | --- | --- |
-| Normal typing | 13.84 |
-| Abnormal typing | 100 |
-| Missing timing sample | Unavailable (null) |
+| FastAPI | REST API framework |
+| SQLAlchemy | Database models and persistence |
+| PostgreSQL (Supabase) | Persistent storage |
+| Pydantic | Request and response validation |
+| bcrypt | Password hashing and verification |
+| PyJWT | JWT-based authentication |
+| PyOTP | Time-based one-time passwords (TOTP) |
+| Fernet | Encryption of authenticator secrets |
 
-These observations verify the enrollment and scoring flow. They do not
-establish detection accuracy.
+## Architecture
 
-### Current setup
+```text
+React frontend
+      |
+FastAPI authentication routes
+      |
+Credential verification
+      |
+Contextual risk assessment + behavioral observation
+      |
+Allow / Require MFA / Deny
+      |
+JWT issuance after required checks
+      |
+Protected API access
+```
 
-- FastAPI application entry point in [app/main.py](app/main.py)
-- SQLAlchemy database configuration and session creation in [app/database.py](app/database.py)
-- User model in [app/models/user.py](app/models/user.py)
-- Pydantic request/response schemas in [app/schemas/user.py](app/schemas/user.py)
-- Password hashing and verification utilities in [app/security.py](app/security.py)
-- Registration, login, and profile routes in [app/routers/auth.py](app/routers/auth.py)
-- Project dependencies in [requirements.txt](requirements.txt)
+SQLAlchemy manages persistence for accounts, devices, behavioral profiles, MFA enrollment, challenges and authentication events.
 
-### Included functionality
+### Core modules
 
-- Database bootstrap with SQLAlchemy declarative base
-- PostgreSQL connection configuration via environment settings
-- User table with fields for name, email, and hashed password
-- Bcrypt-based password hashing and verification utilities
-- Persistent audit records and contextual login decisions
+| Module | Responsibility |
+| --- | --- |
+| `app/main.py` | Application initialization |
+| `app/config.py` | Environment configuration |
+| `app/database.py` | Database connectivity and sessions |
+| `app/security.py` | Credential and token security utilities |
+| `app/models/` | SQLAlchemy database models |
+| `app/schemas/` | Pydantic validation schemas |
+| `app/routers/auth.py` | Authentication routes |
+| `app/services/` | Authentication-related business logic |
+| `tests/` | Automated backend tests |
 
-### Security notes
+## Local Setup
 
-- Passwords are not stored in plain text.
-- The application uses bcrypt hashing through the security helper functions.
+From the repository root in PowerShell:
 
-### Project structure
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+cd backend
+python -m pip install -r requirements.txt
+```
 
-- app/
-  - main.py
-  - database.py
-  - config.py
-  - security.py
-  - models/
-    - user.py
-  - schemas/
-    - user.py
-  - routers/
-    - auth.py
+If a virtual environment already exists, activate it instead of creating another one.
 
-### Dependency status
+### Environment configuration
 
-- FastAPI
-- SQLAlchemy
-- Pydantic + settings
-- PostgreSQL driver
-- bcrypt
+Create or update `backend/.env` with your own values:
 
+```dotenv
+DATABASE_URL=<your-postgresql-connection-string>
+SECRET_KEY=<your-jwt-signing-key>
+MFA_ENCRYPTION_KEY=<your-fernet-key>
+```
 
-## Proposed risk scoring rules
+Generate a JWT signing key (at least 32 characters):
 
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
--Risk factor	Risk points
--Missing device identifier	+40
--New device	+30
--Recognized but unverified device	+15
--Previously verified device	+0
--Changed IP address	+15
--Changed user agent	+20
--Missing user agent	+10
--Missing IP address	+15
+Generate a Fernet encryption key:
 
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
 
-We'll retain our existing thresholds:
+Never commit `.env` or expose credentials. Preserve the MFA encryption key across restarts; replacing it without a migration can make existing authenticator secrets unreadable.
 
+### Database migrations
 
-<img width="1062" height="335" alt="image" src="https://github.com/user-attachments/assets/a8abc5cb-6230-4a64-bb30-e85a4aca2689" />
+Apply the SQL migrations in order using the configured PostgreSQL database. Back up existing data before applying schema changes.
+
+| Migration | Purpose |
+| --- | --- |
+| `000_baseline.sql` | Initial schema for fresh databases only |
+| `001_auth_events.sql` | Authentication audit events |
+| `002_behavioral_biometrics.sql` | Behavioral profiles and samples |
+| `003_totp_mfa.sql` | MFA enrollments, challenges and device trust token digest |
+
+Do not reapply the baseline to an existing database or rerun already applied migrations blindly. Supabase is used as PostgreSQL storage, not as the authentication provider.
+
+### Start the API
+
+From `backend/` with the virtual environment active:
+
+```powershell
+python -m uvicorn app.main:app --reload
+```
+
+- API: http://127.0.0.1:8000
+- Swagger UI: http://127.0.0.1:8000/docs
+- OpenAPI schema: http://127.0.0.1:8000/openapi.json
+
+## Authentication API
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| POST | `/auth/register` | Register an account |
+| POST | `/auth/login` | Verify credentials and assess risk |
+| GET | `/auth/me` | Retrieve the authenticated user's information |
+
+Additional behavioral enrollment and MFA setup, confirmation and verification routes are available through Swagger UI. Consult the generated OpenAPI schema for their exact paths and payloads.
+
+## Contextual Risk Assessment
+
+The backend assesses device recognition and trust, IP address and browser information, changes in context and recent failed credential attempts.
+
+| Score | Risk level | Decision |
+| --- | --- | --- |
+| 0–49 | Low | Allow login |
+| 50–74 | Medium | Require MFA; deny if not enrolled |
+| 75–100 | High | Deny login |
+
+The contextual policy currently controls access. Behavioral scores are recorded separately in observation mode. A recognized device identifier alone does not establish trust.
+
+## Behavioral Biometrics
+
+Authenticated users can enroll a provisional profile using 5–10 typing samples. The frontend captures timing aggregates rather than raw key identities.
+
+| Feature | Description |
+| --- | --- |
+| `dwell_mean_ms` | Average key-hold duration |
+| `dwell_std_ms` | Variation in key-hold duration |
+| `flight_mean_ms` | Average interval between keystrokes (release to next press) |
+| `flight_std_ms` | Variation in flight time |
+| `duration_ms` | Total typing duration |
+| `keystroke_count` | Number of recorded keystrokes |
+
+The statistical scorer compares submitted features against enrollment means and standard deviations, using minimum deviation floors. It aggregates normalized deviations into a bounded 0–100 anomaly score. Missing profiles or samples produce an unavailable result rather than a fabricated score. Ordinary logins do not automatically update enrollment profiles.
+
+## Adaptive MFA
+
+- Existing users can enroll from an allowed session without re-registering.
+- TOTP secrets are encrypted at rest using Fernet.
+- Medium-risk logins require a confirmed authenticator enrollment.
+- Challenges expire after five minutes and allow at most five verification attempts.
+- Challenges are consumed atomically; previously used OTPs are rejected.
+- No JWT is issued for a medium-risk login until successful MFA verification.
+- Remembered-device trust requires a token issued after successful MFA.
+
+High-risk logins remain blocked. Secure recovery for users unable to obtain an allowed session is not yet implemented.
+
+## Database Entities
+
+| Table | Purpose |
+| --- | --- |
+| `users` | Account details and password hashes |
+| `user_devices` | Device history and trust information |
+| `auth_events` | Authentication outcomes, risk scores and reason codes |
+| `behavioral_profiles` | Enrollment statistics |
+| `behavioral_samples` | Enrollment feature aggregates |
+| `mfa_enrollments` | Encrypted TOTP secrets and verification state |
+| `auth_challenges` | Temporary MFA challenge state |
+
+Authentication audit records support security analysis without storing plaintext passwords or authenticator secrets. Database migrations enable row-level security on sensitive tables; backend database privileges must still be managed carefully.
+
+## Testing
+
+From `backend/`, with test dependencies installed and an isolated test database configured:
+
+```powershell
+python -m pytest
+```
+
+Do not point destructive test fixtures at the live database.
+
+Milestone 3 verification reported 15 passing backend tests and successful disposable PostgreSQL checks covering existing-account MFA enrollment, risk-based decisions, concurrent challenge consumption, OTP replay prevention, remembered-device trust and audit logging. A test-client deprecation warning remains non-blocking.
+
+Verified checkpoint: `92936752d6e4a6a1a73ec730e61257b595ffdb67` on `intelligence-development`.
+
+## Machine Learning Roadmap
+
+Milestone 4 prepared 35,700 CMU behavioral comparisons and 10,000 synthetic contextual attempts with separate training, validation and testing splits. See the root README and `../experiments/README.md` for dataset details when the experiment code is available.
+
+Upcoming work includes separate Logistic Regression and Random Forest models, held-out evaluation, hybrid risk integration and ablation studies. No verified ML inference is claimed in this backend documentation.
+
+## Known Limitations
+
+- Behavioral scoring is observational and enrollment profiles are provisional.
+- The CMU benchmark uses a fixed password; synthetic contextual results do not establish real-world detection accuracy.
+- Secure account recovery, MFA key rotation and expired-challenge cleanup remain future work.
+- Device identifiers and client-provided timing features are not independently trustworthy identity proofs.
+- Further production security and performance validation is required.
