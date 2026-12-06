@@ -8,7 +8,7 @@ IntelliShield is a risk-adaptive authentication platform that combines credentia
 - **Backend:** FastAPI, SQLAlchemy, Pydantic
 - **Database:** PostgreSQL (Supabase)
 - **Security:** bcrypt, JWT, TOTP and Fernet encryption
-- **Planned machine learning:** Logistic Regression and Random Forest using scikit-learn
+- **Machine learning:** Behavioral Logistic Regression and contextual Random Forest using scikit-learn
 
 ## Current Features
 
@@ -26,7 +26,7 @@ IntelliShield is a risk-adaptive authentication platform that combines credentia
 1. Verify the submitted credentials.
 2. Assess contextual risk using device, network, browser and failed-attempt information.
 3. Calculate behavioral anomaly scores when an enrolled profile and typing sample are available.
-4. Apply the contextual risk policy.
+4. Apply the hybrid risk policy, using the contextual rules score as the floor.
 5. Issue a JWT only after the required authentication checks succeed.
 
 | Risk score | Risk level | Decision |
@@ -35,7 +35,7 @@ IntelliShield is a risk-adaptive authentication platform that combines credentia
 | 50–74 | Medium | Require MFA; deny if not enrolled |
 | 75–100 | High | Deny login |
 
-Behavioral anomaly scoring currently operates in observation mode and does not alter access decisions. Existing users can enroll in MFA from an allowed session.
+Behavioral and ML signals can add risk points. Existing users can enroll in MFA from an allowed session. See the [hybrid risk policy](docs/hybrid-risk.md) for the formula, model cutoffs and fallback behavior.
 
 ## Dataset Preparation
 
@@ -58,7 +58,7 @@ The synthetic dataset contains 8,000 genuine and 2,000 impostor attempts. Its si
 
 Dataset preparation verification reported a matching publisher checksum, byte-identical regeneration and participant/account-disjoint splits.
 
-To reproduce the datasets from the repository root, once the preparation code is available:
+To reproduce the datasets from the repository root:
 
 ```powershell
 python -B experiments/prepare_datasets.py
@@ -135,9 +135,9 @@ Frontend: http://localhost:5173
 | M1 — Authentication, contextual risk and audit logging | Completed |
 | M2 — Behavioral biometrics | Completed |
 | M3 — Adaptive TOTP MFA | Completed and pushed |
-| M4 — Dataset preparation | Prepared and verified locally |
-| M5 — ML training and evaluation | Pending verification |
-| M6 — Hybrid risk engine | Planned |
+| M4 — Dataset preparation | Verified and pushed |
+| M5 — ML training and evaluation | [Verified and pushed](experiments/README.md) |
+| M6 — Hybrid risk engine | [Implemented and tested locally](docs/hybrid-risk.md) |
 | M7 — Ablation study and security analytics | Planned |
 | M8 — Final documentation | Planned |
 
@@ -157,4 +157,4 @@ Verified checkpoint: `92936752d6e4a6a1a73ec730e61257b595ffdb67` on `intelligence
 
 ## Roadmap
 
-Train and compare separate Logistic Regression and Random Forest models, evaluate against existing baselines using held-out data, integrate model outputs into a hybrid risk engine, conduct ablation experiments and extend the security analytics dashboard.
+Collect labeled attempts containing both modalities for a joint ablation study and extend the security analytics dashboard.

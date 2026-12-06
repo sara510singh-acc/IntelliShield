@@ -7,6 +7,9 @@ class Settings(BaseSettings):
     database_url: str
     secret_key: SecretStr = Field(min_length=32)
     mfa_encryption_key: SecretStr
+    risk_statistical_max_points: int = Field(default=25, ge=0, le=100)
+    risk_behavioral_ml_points: int = Field(default=15, ge=0, le=100)
+    risk_contextual_ml_points: int = Field(default=10, ge=0, le=100)
 
     @field_validator("mfa_encryption_key")
     @classmethod

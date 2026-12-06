@@ -24,7 +24,7 @@ FastAPI authentication routes
       |
 Credential verification
       |
-Contextual risk assessment + behavioral observation
+Hybrid risk assessment
       |
 Allow / Require MFA / Deny
       |
@@ -121,7 +121,7 @@ python -m uvicorn app.main:app --reload
 
 Additional behavioral enrollment and MFA setup, confirmation and verification routes are available through Swagger UI. Consult the generated OpenAPI schema for their exact paths and payloads.
 
-## Contextual Risk Assessment
+## Hybrid Risk Assessment
 
 The backend assesses device recognition and trust, IP address and browser information, changes in context and recent failed credential attempts.
 
@@ -131,7 +131,7 @@ The backend assesses device recognition and trust, IP address and browser inform
 | 50–74 | Medium | Require MFA; deny if not enrolled |
 | 75–100 | High | Deny login |
 
-The contextual policy currently controls access. Behavioral scores are recorded separately in observation mode. A recognized device identifier alone does not establish trust.
+The contextual rules score sets the minimum risk. Statistical behavioral scoring and the two ML models can add points. A recognized device identifier alone does not establish trust. See the [hybrid risk policy](../docs/hybrid-risk.md) for the formula, configuration, startup checks and audit fields.
 
 ## Behavioral Biometrics
 
@@ -176,10 +176,11 @@ Authentication audit records support security analysis without storing plaintext
 
 ## Testing
 
-From `backend/`, with test dependencies installed and an isolated test database configured:
+From `backend/`, install the test dependencies and run the suite. It creates its own isolated SQLite database:
 
 ```powershell
-python -m pytest
+python -m pip install -r requirements-test.txt
+python -B -m unittest discover -s tests -v
 ```
 
 Do not point destructive test fixtures at the live database.
@@ -188,15 +189,15 @@ Milestone 3 verification reported 15 passing backend tests and successful dispos
 
 Verified checkpoint: `92936752d6e4a6a1a73ec730e61257b595ffdb67` on `intelligence-development`.
 
-## Machine Learning Roadmap
+## Machine Learning Experiments
 
-Milestone 4 prepared 35,700 CMU behavioral comparisons and 10,000 synthetic contextual attempts with separate training, validation and testing splits. See the root README and `../experiments/README.md` for dataset details when the experiment code is available.
+Milestone 4 prepared 35,700 CMU behavioral comparisons and 10,000 synthetic contextual attempts with separate training, validation and testing splits. [Milestone 5](../experiments/README.md) compared the ML families on held-out splits and selected behavioral Logistic Regression and contextual Random Forest by validation average precision.
 
-Upcoming work includes separate Logistic Regression and Random Forest models, held-out evaluation, hybrid risk integration and ablation studies. No verified ML inference is claimed in this backend documentation.
+Milestone 6 packages the selected models and verifies inference, component contributions, and MFA outcomes with 22 isolated backend tests.
 
 ## Known Limitations
 
-- Behavioral scoring is observational and enrollment profiles are provisional.
+- Behavioral profiles are provisional and can only add risk.
 - The CMU benchmark uses a fixed password; synthetic contextual results do not establish real-world detection accuracy.
 - Secure account recovery, MFA key rotation and expired-challenge cleanup remain future work.
 - Device identifiers and client-provided timing features are not independently trustworthy identity proofs.

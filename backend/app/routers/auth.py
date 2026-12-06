@@ -17,6 +17,7 @@ from fastapi.security import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models.behavior import BehavioralProfile
 from app.models.mfa import MFAEnrollment
@@ -39,14 +40,15 @@ from app.services.auth_event_service import (
     count_recent_failed_attempts,
     record_auth_event,
 )
-from app.services.behavior_service import assess_behavior, create_profile, enrollment_status
+from app.services.behavior_service import create_profile, enrollment_status
 from app.services.device_service import (
     get_user_device,
     has_device_trust,
     record_device,
 )
+from app.services.hybrid_risk import assess_hybrid_risk
 from app.services.mfa_service import create_challenge
-from app.services.risk_engine import build_login_context, calculate_login_risk
+from app.services.risk_engine import build_login_context
 
 
 router = APIRouter()
@@ -158,12 +160,15 @@ def login_user(
         count_recent_failed_attempts(db, user_id),
         device_trusted=has_device_trust(existing_device, user.remember_device_token),
     )
-    risk = calculate_login_risk(context)
-    behavior = assess_behavior(user.keystroke_features, db.get(BehavioralProfile, user_id))
+    profile = db.get(BehavioralProfile, user_id)
+    hybrid = assess_hybrid_risk(
+        context, user.keystroke_features, profile, request.app.state.risk_models, settings,
+    )
+    risk = hybrid.risk
+    behavior = hybrid.behavior
     audit_context = context.snapshot()
-    audit_context["behavior"] = behavior.model_dump()
-    if user.keystroke_features is not None:
-        audit_context["behavior"]["features"] = user.keystroke_features.model_dump()
+    audit_context["behavior"] = behavior.model_dump(exclude={"feature_deviations"})
+    audit_context["hybrid_risk"] = hybrid.audit
     outcome = {"low": "success", "medium": "mfa_required", "high": "blocked"}[risk.level]
     reasons = risk.reason_codes
     challenge = None

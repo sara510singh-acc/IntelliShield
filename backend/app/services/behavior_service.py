@@ -1,4 +1,4 @@
-from math import sqrt
+from math import isfinite, sqrt
 from statistics import mean, stdev
 
 from sqlalchemy.orm import Session
@@ -46,23 +46,40 @@ def create_profile(
 def assess_behavior(
     sample: KeystrokeFeatures | None, profile: BehavioralProfile | None,
 ) -> BehavioralAssessment:
+    assessment, deviations = measure_behavior(sample, profile)
+    return assessment.model_copy(update={
+        "feature_deviations": {name: round(value, 2) for name, value in deviations.items()},
+    })
+
+
+def measure_behavior(
+    sample: KeystrokeFeatures | None, profile: BehavioralProfile | None,
+) -> tuple[BehavioralAssessment, dict[str, float]]:
+    """Return a public summary and separate, unrounded features for local inference."""
     enrollment = enrollment_status(profile)
     if sample is None or profile is None or profile.sample_count < 5:
         return BehavioralAssessment(
             enrollment=enrollment,
             status="unavailable",
             reason_code="sample_missing" if sample is None else "profile_unavailable",
-        )
+        ), {}
 
-    deviations = {
-        name: abs(value - profile.feature_means[name]) / max(profile.feature_stds[name], STD_FLOORS[name])
-        for name, value in sample.model_dump().items()
-    }
-    rms = sqrt(mean(value ** 2 for value in deviations.values()))
+    try:
+        deviations = {}
+        for name, value in sample.model_dump().items():
+            center = profile.feature_means[name]
+            spread = profile.feature_stds[name]
+            if not isfinite(center) or not isfinite(spread) or spread < 0:
+                raise ValueError("Invalid profile statistics")
+            deviations[name] = abs(value - center) / max(spread, STD_FLOORS[name])
+        rms = sqrt(mean(value ** 2 for value in deviations.values()))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return BehavioralAssessment(
+            enrollment=enrollment, status="unavailable", reason_code="profile_unavailable",
+        ), {}
     return BehavioralAssessment(
         enrollment=enrollment,
         status="scored",
         score=round(min(100, 25 * rms), 2),
         reason_code="provisional_profile_comparison",
-        feature_deviations={name: round(value, 2) for name, value in deviations.items()},
-    )
+    ), deviations
