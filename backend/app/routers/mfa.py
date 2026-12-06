@@ -24,12 +24,22 @@ from app.services.risk_engine import RiskAssessment
 router = APIRouter()
 
 
+def behavior_summary(context: dict) -> dict:
+    # A challenge issued before the hybrid rollout can carry per-feature timing data.
+    return {
+        key: value for key, value in context["behavior"].items()
+        if key in {"enrollment", "status", "score", "reason_code"}
+    }
+
+
 def audit_mfa(
     db: Session, user_id: int | None, phase: str, reason: str,
     *, success: bool = False, challenge: AuthChallenge | None = None,
     device_remembered: bool = False,
 ) -> None:
     context = dict(challenge.context) if challenge is not None and success else {}
+    if "behavior" in context:
+        context["behavior"] = behavior_summary(context)
     context.update(phase=phase, device_remembered=device_remembered)
     risk = RiskAssessment(challenge.risk_score, "medium", []) if challenge is not None else None
     record_auth_event(
@@ -155,7 +165,7 @@ def verify(payload: VerifyRequest, response: Response, db: Session = Depends(get
         access_token=create_access_token(user_id, user.email, challenge.risk_score, "medium"),
         risk_score=challenge.risk_score, risk_level="medium", requires_mfa=True,
         user=UserResponse.model_validate(user),
-        behavior=BehavioralAssessment.model_validate(challenge.context["behavior"]),
+        behavior=BehavioralAssessment.model_validate(behavior_summary(challenge.context)),
         mfa_verified=True, remember_device_token=remember_token,
     )
     db.commit()

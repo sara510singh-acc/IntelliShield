@@ -1,9 +1,14 @@
+import json
 import os
+from pathlib import Path
+from shutil import copytree
+from tempfile import TemporaryDirectory
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jwt
+import numpy as np
 import pyotp
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -19,17 +24,23 @@ TEST_MFA_KEY = Fernet.generate_key().decode("ascii")
 DATABASE_URL = "sqlite+pysqlite://"
 with patch.dict(os.environ, {
     "DATABASE_URL": DATABASE_URL, "SECRET_KEY": TEST_KEY, "MFA_ENCRYPTION_KEY": TEST_MFA_KEY,
+    "RISK_STATISTICAL_MAX_POINTS": "25", "RISK_BEHAVIORAL_ML_POINTS": "15", "RISK_CONTEXTUAL_ML_POINTS": "10",
 }):
-    from app.config import Settings
+    from app.config import Settings, settings
     from app.database import Base, get_db
     from app.main import app
     from app.models.auth_event import AuthEvent
     from app.models.behavior import BehavioralProfile, BehavioralSample
     from app.models.device import UserDevice
     from app.models.mfa import AuthChallenge, MFAEnrollment
+    from app.schemas.behavior import KeystrokeFeatures
     from app.security import create_access_token, token_digest, verify_access_token
     from app.services.auth_event_service import count_recent_failed_attempts
-    from app.services.risk_engine import build_login_context, calculate_login_risk
+    from app.services.hybrid_risk import assess_hybrid_risk
+    from app.services.ml_risk import (
+        ARTIFACT_ROOT, BEHAVIORAL, CONTEXTUAL, RiskModels, contextual_inputs, evaluate_model,
+    )
+    from app.services.risk_engine import LoginContext, build_login_context, calculate_login_risk, risk_level
 
 
 ACCOUNT = {
@@ -103,7 +114,7 @@ class AuthenticationTests(unittest.TestCase):
         self.totp = pyotp.TOTP(setup["setup_key"])
         return user_id
 
-    def confirm_totp(self):
+    def confirm_totp(self, credential_failures=2):
         self.assertEqual(self.client.get(f"{MFA_URL}/status", headers=self.headers).json()["status"], "pending")
         wrong = self.client.post(f"{MFA_URL}/confirm", json={"otp": self.invalid_otp()}, headers=self.headers)
         self.assertEqual(wrong.status_code, 401)
@@ -117,7 +128,7 @@ class AuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertNotIn("setup_key", response.json())
-        for _ in range(2):
+        for _ in range(credential_failures):
             self.assertEqual(self.login(password="incorrect").status_code, 401)
 
     def invalid_otp(self):
@@ -161,7 +172,11 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(self.verify(token, otp).json()["detail"]["code"], "mfa_challenge_used")
         second = self.challenge("other")
         self.assertEqual(self.verify(second, otp).json()["detail"]["code"], "mfa_otp_replayed")
-        self.assertEqual(self.login(device_id="new").json()["risk_score"], 45)
+        unremembered = self.login(device_id="new")
+        self.assertEqual(unremembered.status_code, 202)
+        self.assertNotIn("access_token", unremembered.json())
+        self.assertEqual(self.events()[-1].risk_score, 55)
+        self.assertEqual(self.events()[-1].context["hybrid_risk"]["contextual_rules"]["score"], 45)
         self.assertEqual(self.login(device_id="new", remember_device_token=remembered).json()["risk_score"], 30)
 
     def test_totp_attempt_limits_across_challenges_and_expiry(self):
@@ -220,19 +235,24 @@ class AuthenticationTests(unittest.TestCase):
 
         normal = self.login(keystroke_features=TIMING).json()
         self.assertEqual(normal["behavior"]["score"], 0)
+        self.assertEqual(normal["behavior"]["feature_deviations"], {})
         anomalous = TIMING | {"dwell_mean_ms": 600, "duration_ms": 9000}
         response = self.login(keystroke_features=anomalous)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["risk_score"], normal["risk_score"])
-        self.assertEqual(response.json()["behavior"]["score"], 100)
-        self.assertEqual(response.json()["behavior"]["feature_deviations"]["dwell_mean_ms"], 34.67)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"]["code"], "mfa_enrollment_required")
+        self.assertNotIn("access_token", response.json())
         audit = self.events()[-1]
-        self.assertEqual(audit.risk_score, normal["risk_score"])
+        self.assertEqual(audit.risk_score, 55)
+        self.assertEqual(audit.context["hybrid_risk"]["contextual_rules"]["score"], normal["risk_score"])
         self.assertEqual(audit.context["behavior"]["score"], 100)
-        self.assertEqual(audit.context["behavior"]["features"], anomalous)
+        self.assertNotIn("features", audit.context["behavior"])
+        self.assertNotIn("feature_deviations", audit.context["behavior"])
+        self.assertNotIn("dwell_mean_ms", str(audit.context))
         missing = self.login().json()["behavior"]
         self.assertIsNone(missing["score"])
         self.assertEqual(missing["reason_code"], "sample_missing")
+        self.assertEqual(self.events()[-1].context["hybrid_risk"]["behavioral_ml"]["status"],
+                         "inputs_unavailable")
 
         self.assertEqual(self.login(password="wrong", keystroke_features=TIMING).status_code, 401)
         self.assertNotIn("behavior", self.events()[-1].context)
@@ -257,7 +277,7 @@ class AuthenticationTests(unittest.TestCase):
         self.assertNotIn("password_hash", profile.json())
         event, = self.events()
         self.assertEqual((event.user_id, event.outcome, event.risk_level), (user_id, "success", "low"))
-        self.assertEqual(event.reason_codes, ["device_missing"])
+        self.assertEqual(event.reason_codes, ["device_missing", "risk_decision_allow"])
         self.assertEqual(event.context["recent_failed_attempts"], 0)
         self.assertIsNotNone(event.created_at)
         self.assertNotIn(ACCOUNT["password"], str(event.context))
@@ -296,7 +316,8 @@ class AuthenticationTests(unittest.TestCase):
             allowed = self.login(device_id="new")
             self.assertEqual(allowed.status_code, 200)
             record_device.assert_called_once()
-        self.assertEqual(allowed.json()["risk_score"], 20)
+        self.assertEqual(allowed.json()["risk_score"], 30)
+        self.assertEqual(self.events()[-1].context["hybrid_risk"]["contextual_rules"]["score"], 20)
 
         for _ in range(2):
             self.assertEqual(self.login(password="incorrect").status_code, 401)
@@ -304,7 +325,8 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(challenge.status_code, 403)
         self.assertEqual(challenge.json()["detail"]["code"], "mfa_enrollment_required")
         self.assertEqual(self.events()[-1].outcome, "blocked")
-        self.assertEqual(self.events()[-1].risk_score, 50)
+        self.assertEqual(self.events()[-1].risk_score, 60)
+        self.assertEqual(self.events()[-1].context["hybrid_risk"]["contextual_rules"]["score"], 50)
 
         self.assertEqual(self.login(password="incorrect").status_code, 401)
         with Session(self.engine) as db:
@@ -317,7 +339,8 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.json(), {"detail": "High-risk login detected. Access denied."})
         event = self.events()[-1]
-        self.assertEqual((event.outcome, event.risk_score), ("blocked", 90))
+        self.assertEqual((event.outcome, event.risk_score), ("blocked", 100))
+        self.assertEqual(event.context["hybrid_risk"]["contextual_rules"]["score"], 90)
         self.assertEqual(event.context["recent_failed_attempts"], 3)
         self.assertTrue(event.context["ip_changed"])
         self.assertTrue(event.context["user_agent_changed"])
@@ -331,6 +354,124 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(event.reason_codes, ["device_identifier_invalid"])
         self.assertEqual(event.context["device_status"], "invalid")
         self.assertIsNone(event.risk_score)
+
+    def test_hybrid_models_escalate_and_mfa_preserves_the_audited_decision(self):
+        self.start_totp_setup()
+        self.confirm_totp(credential_failures=0)
+        response = self.client.post(ENROLLMENT_URL, headers=self.headers, json={"samples": [TIMING] * 5})
+        self.assertEqual(response.status_code, 201)
+        models = app.state.risk_models
+        self.assertIsNotNone(models.behavioral)
+        self.assertIsNotNone(models.contextual)
+        sample = TIMING | {"dwell_mean_ms": 600, "duration_ms": 9000}
+        with (
+            patch.object(models.behavioral, "predict_proba", wraps=models.behavioral.predict_proba) as behavior,
+            patch.object(models.contextual, "predict_proba", wraps=models.contextual.predict_proba) as context,
+        ):
+            response = self.login(device_id="hybrid-new", keystroke_features=sample)
+        self.assertEqual(response.status_code, 202)
+        self.assertNotIn("access_token", response.json())
+        behavior_frame = behavior.call_args.args[0]
+        self.assertEqual(tuple(behavior_frame.columns), BEHAVIORAL.features)
+        self.assertEqual(behavior_frame.iloc[0].tolist(), [520 / 15, 0, 0, 0, 8000 / 150])
+        context_frame = context.call_args.args[0]
+        self.assertEqual(tuple(context_frame.columns), CONTEXTUAL.features)
+        self.assertEqual(context_frame.iloc[0].tolist(), ["new", 1, 0, 1, 0, 0])
+
+        event = self.events()[-1]
+        audit = event.context["hybrid_risk"]
+        self.assertEqual((event.outcome, event.risk_score, audit["action"]), ("mfa_required", 70, "mfa"))
+        self.assertEqual(audit["contextual_rules"]["score"], 20)
+        self.assertEqual((audit["statistical_behavior"]["score"], audit["statistical_behavior"]["points"]),
+                         (100, 25))
+        for spec, points in ((BEHAVIORAL, 15), (CONTEXTUAL, 10)):
+            signal = audit[f"{spec.task}_ml"]
+            self.assertTrue(signal["flagged"])
+            self.assertEqual(signal["points"], points)
+            self.assertEqual(signal["version"], f"sha256:{spec.digest}")
+            self.assertEqual(signal["threshold"], spec.threshold)
+        self.assertIn("context_ml_threshold_met", event.reason_codes)
+        self.assertIn("behavior_ml_threshold_met", event.reason_codes)
+        self.assertNotIn("dwell_mean_ms", str(event.context))
+        token = response.json()["challenge_token"]
+        self.assertNotIn(token, str(event.context))
+
+        self.clock.return_value = OTP_TIME + 30
+        confirmed = self.verify(token, self.totp.at(self.clock.return_value))
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(verify_access_token(confirmed.json()["access_token"])["risk_score"], 70)
+        self.assertEqual(self.events()[-1].context["hybrid_risk"], audit)
+        self.assertNotIn("hybrid_risk", confirmed.json())
+
+    def test_hybrid_fallbacks_keep_existing_challenge_and_deny(self):
+        user_id = self.start_totp_setup()
+        self.confirm_totp()
+        models = app.state.risk_models
+        with patch.object(app.state, "risk_models", RiskModels(None, None)):
+            token = self.challenge()
+        event = self.events()[-1]
+        self.assertEqual(event.risk_score, 50)
+        self.assertEqual(event.context["hybrid_risk"]["contextual_ml"]["status"], "artifact_unavailable")
+        self.assertNotIn(token, str(event.context))
+
+        self.assertEqual(self.login(password="incorrect").status_code, 401)
+        with Session(self.engine) as db:
+            db.add(UserDevice(user_id=user_id, device_id="old", user_agent="old-agent",
+                              last_ip_address="192.0.2.2"))
+            db.commit()
+        with patch.object(models.contextual, "predict_proba", side_effect=RuntimeError("private input")):
+            denied = self.login(device_id="old")
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn("access_token", denied.json())
+        event = self.events()[-1]
+        self.assertEqual(event.risk_score, 90)
+        self.assertEqual(event.context["hybrid_risk"]["contextual_ml"]["status"], "inference_failed")
+        self.assertNotIn("private input", str(event.context))
+        with patch.object(models.contextual, "predict_proba", return_value=np.array([[1.0, 0.0]])):
+            denied = self.login(device_id="old")
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn("access_token", denied.json())
+        event = self.events()[-1]
+        self.assertEqual(event.risk_score, 90)
+        self.assertFalse(event.context["hybrid_risk"]["contextual_ml"]["flagged"])
+
+    def test_mfa_challenge_created_before_rollout_keeps_score_and_redacts_features(self):
+        self.start_totp_setup()
+        self.confirm_totp()
+        token = self.challenge()
+        with Session(self.engine) as db:
+            challenge = db.get(AuthChallenge, token_digest(token))
+            challenge.risk_score = 50
+            prior = dict(challenge.context)
+            prior.pop("hybrid_risk")
+            prior["behavior"] = prior["behavior"] | {
+                "features": TIMING,
+                "feature_deviations": {"dwell_mean_ms": 0},
+            }
+            challenge.context = prior
+            db.commit()
+
+        self.clock.return_value = OTP_TIME + 30
+        verified = self.verify(token, self.totp.at(self.clock.return_value))
+        self.assertEqual(verified.status_code, 200)
+        self.assertEqual(verify_access_token(verified.json()["access_token"])["risk_score"], 50)
+        self.assertEqual(verified.json()["behavior"]["feature_deviations"], {})
+        self.assertNotIn("dwell_mean_ms", str(self.events()[-1].context))
+
+    def test_disabled_components_preserve_baseline_and_bad_profile_falls_back(self):
+        user_id = self.register()
+        with Session(self.engine) as db:
+            db.add(BehavioralProfile(user_id=user_id, sample_count=5, feature_means={}, feature_stds={}))
+            db.commit()
+        with patch.object(settings, "risk_contextual_ml_points", 0):
+            response = self.login(device_id="new", keystroke_features=TIMING)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["risk_score"], 20)
+        audit = self.events()[-1].context["hybrid_risk"]
+        self.assertEqual(audit["statistical_behavior"]["reason_code"], "profile_unavailable")
+        self.assertEqual(audit["behavioral_ml"]["status"], "inputs_unavailable")
+        self.assertTrue(audit["contextual_ml"]["flagged"])
+        self.assertEqual(audit["contextual_ml"]["points"], 0)
 
     def test_failure_count_excludes_old_events_and_other_outcomes(self):
         user_id = self.register()
@@ -350,6 +491,56 @@ class AuthenticationTests(unittest.TestCase):
 
 
 class RiskAndTokenTests(unittest.TestCase):
+    def test_each_weight_changes_only_its_contribution_on_the_same_input(self):
+        models = RiskModels.load()
+        context = LoginContext("new", True, False, True, False, 0)
+        profile = BehavioralProfile(sample_count=5, feature_means=TIMING, feature_stds=dict.fromkeys(TIMING, 0))
+        sample = KeystrokeFeatures(**(TIMING | {"dwell_mean_ms": 600, "duration_ms": 9000}))
+        variants = (
+            ({}, 70),
+            ({"risk_statistical_max_points": 0}, 45),
+            ({"risk_behavioral_ml_points": 0}, 55),
+            ({"risk_contextual_ml_points": 0}, 60),
+            ({"risk_statistical_max_points": 0, "risk_behavioral_ml_points": 0,
+              "risk_contextual_ml_points": 0}, 20),
+        )
+        for overrides, expected in variants:
+            with self.subTest(overrides=overrides):
+                result = assess_hybrid_risk(context, sample, profile, models, settings.model_copy(update=overrides))
+                self.assertEqual(result.risk.score, expected)
+                self.assertEqual(result.audit["contextual_rules"]["score"], 20)
+
+    def test_model_cutoffs_and_application_boundary_values(self):
+        for spec in (BEHAVIORAL, CONTEXTUAL):
+            model = Mock()
+            for score, flagged in ((np.nextafter(spec.threshold, 0), False), (spec.threshold, True)):
+                model.predict_proba.return_value = np.array([[1 - score, score]])
+                self.assertEqual(evaluate_model(model, spec, dict.fromkeys(spec.features, 0)).flagged, flagged)
+            model.predict_proba.return_value = np.array([[0, np.nan]])
+            self.assertEqual(evaluate_model(model, spec, dict.fromkeys(spec.features, 0)).status,
+                             "inference_failed")
+        self.assertEqual([risk_level(x) for x in (0, 49, 50, 74, 75, 100)],
+                         ["low", "low", "medium", "medium", "high", "high"])
+        self.assertEqual(contextual_inputs(LoginContext("trusted", True, False, True, False, 100))
+                         ["recent_failed_attempts"], 5)
+        self.assertEqual(contextual_inputs(LoginContext("unchecked", True, False, True, False, None)), {})
+
+    def test_startup_rejects_altered_model_and_schema_before_deserializing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "artifacts"
+            copytree(ARTIFACT_ROOT, root)
+            (root / "behavioral" / "model.joblib").write_bytes(b"untrusted")
+            contextual_schema = root / "contextual" / "feature_schema.json"
+            schema = json.loads(contextual_schema.read_text(encoding="utf-8"))
+            schema["threshold"] = 0.5
+            contextual_schema.write_text(json.dumps(schema), encoding="utf-8")
+            with patch("app.services.ml_risk.joblib.load") as load, self.assertLogs(
+                "app.services.ml_risk", level="WARNING",
+            ) as messages:
+                self.assertEqual(RiskModels.load(root), RiskModels(None, None))
+            load.assert_not_called()
+            self.assertEqual(len(messages.records), 2)
+
     def test_missing_context_and_bounded_history(self):
         missing = build_login_context(None, None, None, recent_failed_attempts=0)
         result = calculate_login_risk(missing)

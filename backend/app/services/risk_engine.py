@@ -23,6 +23,10 @@ class RiskAssessment:
     reason_codes: list[str]
 
 
+def risk_level(score: int) -> str:
+    return "high" if score >= 75 else "medium" if score >= 50 else "low"
+
+
 def build_login_context(
     device_id: str | None,
     user_agent: str | None,
@@ -70,5 +74,4 @@ def calculate_login_risk(context: LoginContext) -> RiskAssessment:
     )
     score = sum(points for applies, points, _ in rules if applies)
     reasons = [code for applies, _, code in rules if applies]
-    level = "high" if score >= 75 else "medium" if score >= 50 else "low"
-    return RiskAssessment(score, level, reasons)
+    return RiskAssessment(score, risk_level(score), reasons)

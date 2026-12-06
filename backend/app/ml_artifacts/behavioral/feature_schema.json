@@ -1,0 +1,48 @@
+{
+  "dataset": "cmu_public",
+  "model": "logistic_regression",
+  "input_format": "pandas DataFrame",
+  "features": [
+    {
+      "name": "z_dwell_mean_ms",
+      "type": "number",
+      "minimum": 0,
+      "definition": "absolute standardized deviation"
+    },
+    {
+      "name": "z_dwell_std_ms",
+      "type": "number",
+      "minimum": 0,
+      "definition": "absolute standardized deviation"
+    },
+    {
+      "name": "z_flight_mean_ms",
+      "type": "number",
+      "minimum": 0,
+      "definition": "absolute standardized deviation"
+    },
+    {
+      "name": "z_flight_std_ms",
+      "type": "number",
+      "minimum": 0,
+      "definition": "absolute standardized deviation"
+    },
+    {
+      "name": "z_duration_ms",
+      "type": "number",
+      "minimum": 0,
+      "definition": "absolute standardized deviation"
+    }
+  ],
+  "class_order": [
+    0,
+    1
+  ],
+  "positive_class": 1,
+  "prediction_rule": "predict_proba for class 1 >= threshold",
+  "threshold": 0.5999284352724872,
+  "artifact": {
+    "file": "model.joblib",
+    "sha256": "c5e96e128f23a2f64fc2abfb893fa8995b9cf280f79d1c09519c0f1c2383a01c"
+  }
+}
