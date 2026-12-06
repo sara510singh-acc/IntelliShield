@@ -201,3 +201,8 @@ complete inputs and do not validate behavior for missing profiles or for
 context categories absent from the training sample. These scores have not
 been calibrated for production and cannot establish the performance of a
 hybrid authentication system.
+
+## Milestone 7 comparative evaluation
+
+See the [comparison tables, ablation results and reproduction commands](ablation/README.md).
+The study reports the separate held-out datasets and the controlled hybrid scenarios independently.
